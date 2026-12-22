@@ -17,7 +17,7 @@ export class Engine extends EventTarget {
     this.trans = null; // {from,to,start,dur,type,t}
     this.ftb = 0; this.ftbTarget = 0;
     this.overlays = [null, null, null, null].map(() => ({ id: '', on: false, a: 0 }));
-    this.set = { res: 2160, fps: 30, codec: 'hevc', quality: 'balanced', cap: 14, compatCap: 4.5, vertCap: 4.5, vertX: 50, audioK: 160, transType: 'fade', transMs: 500, hold: 10, replay: true };
+    this.set = { res: 2160, fps: 30, codec: 'hevc', quality: 'balanced', cap: 14, compatCap: 4.5, vertCap: 4.5, vertX: 50, audioK: 160, transType: 'fade', transMs: 500, hold: 10, clips: true, replay: true };
     this.feeds = new Map();
     this.canvas = document.createElement('canvas');
     this.ctx = this.canvas.getContext('2d', { alpha: false, desynchronized: true });
@@ -302,6 +302,10 @@ export class Engine extends EventTarget {
         const d = m?.decoderConfig?.description;
         if (d) { this.audioDesc = bytes(d); for (const f of this.feeds.values()) f.announce(); }
         const b = new Uint8Array(c.byteLength); c.copyTo(b);
+        if (this.feeds.has('clip')) {
+          this.clipSound.push([c.timestamp + this.audioOff, b]);
+          while (this.clipSound[0][0] < c.timestamp + this.audioOff - 124e6) this.clipSound.shift();
+        }
         if (this.shared) studio.chunk('*', 2, Math.max(0, c.timestamp + this.audioOff), true, b);
       },
     });
@@ -313,6 +317,8 @@ export class Engine extends EventTarget {
     if (name === 'pair') return { codec: s.codec, w: H * 16 / 9, h: H, fps, step: 1, cap: s.cap, keySec: 4, pair: true };
     const step = fps > 30 ? 2 : 1;
     if (name === 'pair-v') return { ...this.feedSpec('vertical'), pair: true };
+    // Kept in memory only, so the last two minutes can be saved after something happens.
+    if (name === 'clip') return { codec: 'h264', w: 1080, h: 1920, fps: fps / step, step, cap: 8, keySec: 1, local: true, keep: 122 };
     if (name === 'compat') return { codec: 'h264', w: 1920, h: 1080, fps: fps / step, step, cap: s.compatCap, keySec: 2 };
     if (name === 'vertical') return { codec: 'h264', w: 1080, h: 1920, fps: fps / step, step, cap: s.vertCap, keySec: 2 };
     return { codec: 'h264', w: 1920, h: 1080, fps: fps / step, step, cap: 12, keySec: 1, local: true };
@@ -322,6 +328,7 @@ export class Engine extends EventTarget {
     const f = new Feed(this, name, this.feedSpec(name));
     this.feeds.set(name, f);
     try { await f.open(); } catch (e) { this.feeds.delete(name); throw e; }
+    if (name === 'clip') { this.clipSound = []; this.startAudio(); }
     if (!f.spec.local) { if (!f.spec.pair) this.startAudio(); f.announce(); }
     return f;
   }
@@ -331,9 +338,30 @@ export class Engine extends EventTarget {
     this.feeds.delete(name); f.close();
     if (!f.spec.local) studio.call('feedStop', name);
     if (![...this.feeds.values()].some((x) => x.spec.pair)) this.stopPair();
-    if (!this.shared && this.aenc) { this.aenc.close(); this.aenc = null; }
+    if (!this.shared && !this.feeds.has('clip') && this.aenc) { this.aenc.close(); this.aenc = null; }
   }
   encode(idx, fps) { for (const f of this.feeds.values()) if (idx % f.spec.step === 0) f.push(idx, Math.round(idx * 1e6 / fps)); }
+
+  // ---------- clips ----------
+  /** Saves the last seconds of the vertical picture with its sound. Returns the file name and its real length. */
+  async saveClip(secs) {
+    const f = this.feeds.get('clip'), end = f?.ring.at(-1)?.timestamp;
+    let s = f ? f.ring.findLastIndex((c) => c.type === 'key' && c.timestamp <= end - secs * 1e6) : -1;
+    if (s < 0) s = f ? f.ring.findIndex((c) => c.type === 'key') : -1;
+    if (s < 0 || end - f.ring[s].timestamp < 1e6 || !this.audioDesc) throw new Error('Nothing to save yet. Give it a few seconds.');
+    const base = f.ring[s].timestamp, d = f.decoderConfig.description, sp = f.spec;
+    const all = [...f.ring.slice(s).map((c) => [1, c.timestamp, c.type === 'key', c]), ...this.clipSound.filter(([ts]) => ts >= base && ts <= end).map(([ts, b]) => [2, ts, true, b])].sort((a, b) => a[1] - b[1]);
+    const id = await studio.call('clipStart', { secs, info: { codec: sp.codec, width: sp.w, height: sp.h, fps: sp.fps, videoDesc: bytes(d), audioDesc: this.audioDesc, sampleRate: 48000, channels: 2 } });
+    // Handed over in small parts, so the live picture never waits for a long clip.
+    for (let n = 0; n < all.length;) {
+      const list = []; let len = 0;
+      for (; n < all.length && len < 1e6; n++) { const [track, ts, key, x] = all[n]; list.push([track, ts - base, key, x.byteLength, x]); len += x.byteLength; }
+      const data = new Uint8Array(len); let at = 0;
+      for (const l of list) { const x = l.pop(); if (l[0] === 1) x.copyTo(data.subarray(at)); else data.set(x, at); at += l[3]; }
+      await studio.call('clipData', { id, list, data });
+    }
+    return { file: await studio.call('clipEnd', id), secs: Math.round((end - base) / 1e6) };
+  }
 
   // ---------- instant replay ----------
   async playReplay(input, secs, speed) {
@@ -484,7 +512,7 @@ class Feed {
     if (this.spec.local) {
       if (m?.decoderConfig) this.decoderConfig = m.decoderConfig;
       this.ring.push(c);
-      while (this.ring.length && c.timestamp - this.ring[0].timestamp > 40e6) this.ring.shift();
+      while (this.ring.length && c.timestamp - this.ring[0].timestamp > (this.spec.keep || 40) * 1e6) this.ring.shift();
       return;
     }
     const b = new Uint8Array(c.byteLength); c.copyTo(b);

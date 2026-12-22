@@ -7,12 +7,12 @@ button{font:inherit;color:inherit;background:#272b33;border:2px solid #343943;bo
 h1{font-size:18px;margin:0}h2{font-size:15px;margin:20px 0 0;color:#a0a7b4;font-weight:600}
 </style></head><body>
 <h1 id="s">Connecting</h1>
-<div class="g"><button data-c="cut">Cut</button><button data-c="auto">Transition</button><button data-c="ftb">Fade to black</button><button data-c="replay">Replay</button></div>
+<div class="g"><button data-c="cut">Cut</button><button data-c="auto">Transition</button><button data-c="ftb">Fade to black</button><button data-c="replay">Replay</button><button data-c="clip" data-s="30">Save last 30 s</button><button data-c="clip" data-s="120">Save last 2 min</button></div>
 <h2>Tap to preview, tap again to go live</h2><div class="g" id="i"></div>
 <h2>Overlays</h2><div class="g" id="o"></div>
 <script>
 const post=(c)=>fetch(location.pathname+'cmd',{method:'POST',body:JSON.stringify(c)}).then(tick).catch(()=>{});
-document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>post({cmd:b.dataset.c}));
+document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>post({cmd:b.dataset.c,s:+b.dataset.s||undefined}));
 let last='';
 async function tick(){try{const t=await(await fetch(location.pathname+'state')).text();const s=JSON.parse(t);document.getElementById('s').textContent=s.live?'Streaming live':s.rec?'Recording':'Not streaming';
 if(t===last)return;last=t;

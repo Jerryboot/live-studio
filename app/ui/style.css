@@ -121,3 +121,4 @@ dialog h2 { font-size: 17px; margin-bottom: 12px; }
 .subs { display: flex; gap: 4px; margin-bottom: 14px; background: #14161a; border-radius: 8px; padding: 4px; } .subs button { flex: 1; background: none; border: 0; padding: 7px 4px; color: var(--dim); } .subs button[aria-selected=true] { background: var(--raise); color: var(--text); font-weight: 600; }
 .vertPrev { display: block; width: 180px; aspect-ratio: 9/16; margin: 6px 0 8px; border-radius: 8px; border: 1px solid var(--line); background: #000; }
 .recLv { margin: 0 0 8px; }
+.clips { display: flex; align-items: center; gap: 4px; margin-left: 6px; color: var(--dim); white-space: nowrap; } .clips span { margin-right: 4px; } .clips button { padding: 7px 8px; } .clips[hidden] { display: none; }

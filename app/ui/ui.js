@@ -120,6 +120,18 @@ const syncReplay = guard(async () => {
   const want = [...eng.inputs.values()].some((i) => i.type === 'replay');
   if (want) await eng.startFeed('replay'); else eng.stopFeed('replay');
 });
+const CLIPS = { 15: '15 s', 30: '30 s', 60: '60 s', 120: '2 min' };
+const syncClips = guard(async () => {
+  $('clips').hidden = !eng.set.clips;
+  if (eng.set.clips) await eng.startFeed('clip'); else eng.stopFeed('clip');
+});
+const lengthText = (s) => (s >= 60 ? `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}` : `${s} seconds`);
+const saveClip = guard(async (secs) => {
+  if (!eng.set.clips) throw new Error('Clips are off. Turn them on in the Go live tab.');
+  const r = await eng.saveClip(secs);
+  toast(`Clip saved: the last ${lengthText(r.secs)}${r.secs < secs - 1 ? ', which is all there was so far' : ''}`, 'Open folder', () => studio.call('openClips'));
+  return r;
+});
 const replay = guard(async (secs = 8, speed = 0.5) => {
   let i = [...eng.inputs.values()].find((x) => x.type === 'replay');
   if (!i) { i = await add('replay'); return toast('Replay is now recording in the background. Press Replay again after the action.'); }
@@ -411,7 +423,7 @@ studio.on('net-error', (e) => { const i = eng.get(e.id); if (!i || i.p.listen) r
 studio.on('web-frame', (f) => webFrame(eng.get(f.id), f));
 studio.on('remote-cmd', (c) => {
   ({ preview: () => preview(c.id), take: () => { eng.take(c.id); all(); }, cut: () => eng.cut(), auto: () => eng.auto(), ftb: toggleFtb,
-    overlay: () => overlay(+c.n), replay: () => replay(), record })[c.cmd]?.();
+    overlay: () => overlay(+c.n), replay: () => replay(), clip: () => saveClip(CLIPS[c.s] ? +c.s : 30), record })[c.cmd]?.();
 });
 function toggleFtb() { eng.ftbTarget = eng.ftbTarget ? 0 : 1; $('ftb').classList.toggle('on', !!eng.ftbTarget); }
 
@@ -448,6 +460,10 @@ const PANELS = {
       ...(recVert ? [vertPrev, help('This is the vertical picture. Video is centred, and titles are fitted to the narrow frame.'), field('Move left / right', range(eng.set.vertX, 0, 100, 1, '%', (v) => { eng.set.vertX = v; save(); }))] : []),
       help(info.recDir ? 'Saved in ' + info.recDir : ''),
       h('button', { onclick: () => studio.call('openRecordings') }, 'Open recordings folder'),
+      h('h3', {}, 'Clips'),
+      check('Keep the last 2 minutes ready to save', eng.set.clips, (v) => { eng.set.clips = v; syncClips(); save(); }),
+      help('After a great moment, press a length beside "Save clip" at the top. It saves a vertical 9:16 video with sound, even if you are not streaming or recording. Turn this off if the PC is struggling.'),
+      h('button', { onclick: () => studio.call('openClips') }, 'Open clips folder'),
       h('h3', {}, 'Advanced recording'), ...pairChoices(),
     ];
   },
@@ -554,7 +570,7 @@ const PANELS = {
   },
   data() {
     const s = eng.set, lock = eng.busy;
-    const res = (k) => (v) => { s[k] = v; if (k === 'res') eng.resize(); if (k === 'fps') { eng.fpsReset(); eng.stopFeed('replay'); syncReplay(); } save(); panel(); };
+    const res = (k) => (v) => { s[k] = v; if (k === 'res') eng.resize(); if (k === 'fps') { eng.fpsReset(); eng.stopFeed('replay'); syncReplay(); eng.stopFeed('clip'); syncClips(); } save(); panel(); };
     const lockIt = (e) => { e.disabled = lock; return e; };
     return [
       h('h3', { style: 'margin-top:0' }, 'Main quality'),
@@ -580,7 +596,7 @@ const PANELS = {
       h('h3', {}, 'Phone or tablet remote'),
       check('Allow control from this network', !!remote, guard(async (v) => { try { remote = v ? await studio.call('startRemote') : (await studio.call('stopRemote'), null); } finally { panel(); } })),
       remote ? [help('Open this on a phone connected to the same Wi-Fi. Anyone with the link can switch your show. Windows may ask to allow network access.'), ...remote.urls.map((u) => h('p', { class: 'link' }, u))] : null,
-      h('h3', {}, 'Keyboard'), help('1 to 9: preview an input. Space: cut. Enter: transition. F: fade to black. R: replay. F1 to F4: overlays.'),
+      h('h3', {}, 'Keyboard'), help('1 to 9: preview an input. Space: cut. Enter: transition. F: fade to black. R: replay. C: save the last 30 seconds as a clip. F1 to F4: overlays.'),
     ];
   },
 };
@@ -670,6 +686,7 @@ $('tdur').onchange = (e) => { eng.set.transMs = +e.target.value; save(); };
 $('cut').onclick = () => eng.cut(); $('auto').onclick = () => eng.auto(); $('ftb').onclick = toggleFtb; $('replay').onclick = () => replay();
 let flip = false; // the fader works in both directions, like a real one
 $('tbar').oninput = (e) => { const v = e.target.value / 1000; eng.tbar(flip ? 1 - v : v); if (!eng.trans && (v === 1 || v === 0)) flip = v === 1; };
+$('clips').append(...Object.entries(CLIPS).map(([s, t]) => h('button', { title: `Save the last ${t} as a vertical video${s === '30' ? ' (C)' : ''}`, onclick: () => saveClip(+s) }, t)));
 $('live').onclick = goLive; $('rec').onclick = record; $('add').onclick = addDialog;
 // ---------- listening on this PC ----------
 const outs = async () => (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput');
@@ -694,7 +711,7 @@ document.addEventListener('keydown', (e) => {
   const list = [...eng.inputs.values()];
   if (/^[1-9]$/.test(e.key)) { if (list[e.key - 1]) preview(list[e.key - 1].id); }
   else if (/^F[1-4]$/.test(e.key)) overlay(+e.key[1] - 1);
-  else if (e.key === ' ') eng.cut(); else if (e.key === 'Enter') { if (e.target.tagName === 'BUTTON') return; eng.auto(); } else if (e.key.toLowerCase() === 'f') toggleFtb(); else if (e.key.toLowerCase() === 'r') replay(); else return;
+  else if (e.key === ' ') eng.cut(); else if (e.key === 'Enter') { if (e.target.tagName === 'BUTTON') return; eng.auto(); } else if (e.key.toLowerCase() === 'f') toggleFtb(); else if (e.key.toLowerCase() === 'r') replay(); else if (e.key.toLowerCase() === 'c') saveClip(30); else return;
   e.preventDefault();
 });
 navigator.mediaDevices.addEventListener('devicechange', () => { for (const i of eng.inputs.values()) if (['camera', 'mic'].includes(i.type) && i.status) connect(i); });
@@ -716,6 +733,6 @@ navigator.mediaDevices.addEventListener('devicechange', () => { for (const i of 
     tab = 'live';
   }
   $('ttype').value = eng.set.transType; $('tdur').value = eng.set.transMs;
-  all(); paint(); listenTo();
-  window.app = { eng, add, connect, remove, start, goLive, record, replay, overlay, sinks, select, director, plan, dests: () => dests, setDests: (d) => { dests = d; panel(); }, setTab: (t) => { tab = t; panel(); }, CODECS };
+  all(); paint(); listenTo(); syncClips();
+  window.app = { eng, add, connect, remove, start, goLive, record, replay, saveClip, overlay, sinks, select, director, plan, dests: () => dests, setDests: (d) => { dests = d; panel(); }, setTab: (t) => { tab = t; panel(); }, CODECS };
 })();
