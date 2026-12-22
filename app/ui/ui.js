@@ -9,22 +9,51 @@ const $ = (id) => document.getElementById(id);
 const eng = new Engine();
 let openLayer = -1;
 const vertPrev = h('canvas', { class: 'vertPrev', width: 270, height: 480 });
-const whoPrev = h('canvas', { class: 'whoPrev', width: 480, height: 270, title: 'Click a person to follow them', onclick(e) {
+const whoPrev = h('canvas', { class: 'whoPrev', width: 480, height: 270, title: 'Click a face to make them the main person', onclick(e) {
   const r = whoPrev.getBoundingClientRect(), i = whoPic(), b = whoBox(i); if (!b) return;
   const x = ((e.clientX - r.left) / r.width * 480 - b[0]) / b[2], y = ((e.clientY - r.top) / r.height * 270 - b[1]) / b[3];
   if (!eng.follower.pick(i, x, y)) toast('Click on a face with a box around it.');
 } });
-const whoText = h('p', { class: 'help' }), whoAuto = h('button', { hidden: true, onclick: () => eng.follower.pick(whoPic()) }, 'Follow the main person');
+const whoText = h('p', { class: 'help' }), whoFace = h('span', { class: 'whoFace' }), whoAuto = h('button', { hidden: true, onclick: () => eng.follower.clearMain() }, 'Forget main person');
 /** The picture being followed: the first one on air. */
 const whoPic = () => (eng.set.follow ? [...eng.follower.targets()].find(([, live]) => live)?.[0] : null);
 const whoBox = (i) => { const d = i && dims(i); if (!d) return null; const s = Math.min(480 / d[0], 270 / d[1]); return [(480 - d[0] * s) / 2, (270 - d[1] * s) / 2, d[0] * s, d[1] * s]; };
 function paintWho() {
-  const i = whoPic(), b = whoBox(i), f = i?.fol, c = whoPrev.getContext('2d'), err = eng.follower.error;
-  whoPrev.hidden = !b || !!err; whoAuto.hidden = !f?.lock;
-  whoText.textContent = err ? err + ', so the vertical picture stays where you set it.' : !b ? 'The live picture has no video to follow.' : f?.lock ? 'Following the person you chose.' : f?.people.length ? 'Following the main person. Click another face to follow them instead.' : 'Nobody found. The picture rests where you set it below.';
+  const i = whoPic(), b = whoBox(i), f = eng.follower.view(i), c = whoPrev.getContext('2d'), err = eng.follower.error, m = eng.follower.main;
+  whoPrev.hidden = !b || !!err; whoAuto.hidden = !m || !!err; whoFace.hidden = whoAuto.hidden;
+  if (m && whoFace.firstChild !== m.photo) whoFace.replaceChildren(m.photo);
+  whoText.textContent = err ? err + ', so the vertical picture stays where you set it.' : !b ? 'The live picture has no video to follow.' : m ? (f?.main ? 'Your main person is in the picture, and being followed.' : f?.people.length ? 'Your main person is not in the picture. Following someone else until they come back.' : 'Waiting for your main person. Nobody else was found.') : f?.people.length ? 'Following the closest person. Click a face to make them the main person.' : 'Nobody found. The picture rests where you set it below.';
   if (whoPrev.hidden) return;
   c.fillStyle = '#000'; c.fillRect(0, 0, 480, 270); c.drawImage(i.el, ...b);
-  for (const p of f?.people || []) { c.lineWidth = 3; c.strokeStyle = p === (f.lock || f.cur) ? '#4c8dff' : '#fff'; c.strokeRect(b[0] + (p.x - p.w / 2) * b[2], b[1] + (p.y - p.h / 2) * b[3], p.w * b[2], p.h * b[3]); }
+  for (const p of f?.people || []) { c.lineWidth = 3; c.strokeStyle = (p.ref || p) === f.cur ? '#4c8dff' : '#fff'; c.strokeRect(b[0] + (p.x - p.w / 2) * b[2], b[1] + (p.y - p.h / 2) * b[3], p.w * b[2], p.h * b[3]); }
+}
+const clock = (s) => { s = Math.max(0, Math.floor(s)); const m = Math.floor(s / 60) % 60, hr = Math.floor(s / 3600); return (hr ? hr + ':' + String(m).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0'); };
+const lines = new Map(); // timeline holder -> function that refreshes it
+/** Play button, playhead and time for a video. A locked one only shows the progress. */
+function timeline(box, get, locked) {
+  let held = false, next = null;
+  const el = () => { const m = get()?.mediaEl; return m && isFinite(m.duration) && m.duration > 0 ? m : null; };
+  // One jump at a time, always ending on the latest spot, so dragging stays smooth on big files.
+  const go = (t) => {
+    const m = el(); if (!m) return;
+    if (!m.seeking) { m.currentTime = Math.max(0, Math.min(t, m.duration - 0.05)); return; }
+    next = t;
+    m.addEventListener('seeked', () => { if (next !== null) { const n = next; next = null; go(n); } }, { once: true });
+  };
+  const play = h('button', { class: 'tlPlay', onclick() { const m = el(); if (!m) return; if (m.paused || m.ended) { if (m.ended) m.currentTime = 0; m.play().catch(() => {}); } else m.pause(); show(); } });
+  const bar = h('input', { type: 'range', min: 0, max: 1000, step: 'any', value: 0, 'aria-label': 'Playhead', oninput() { held = true; go(+this.value); text(+this.value); }, onchange() { held = false; },
+    onkeydown(e) { const d = { ArrowLeft: -1, ArrowRight: 1, PageUp: 10, PageDown: -10 }[e.key], m = el(); if (d && m) { e.preventDefault(); go(m.currentTime + d * (e.shiftKey ? 5 : 1)); } } });
+  const time = h('span', { class: 'num' });
+  const text = (t) => { const m = el(); if (m) time.textContent = locked ? `${clock(m.duration - t)} left` : `${clock(t)} / ${clock(m.duration)}`; };
+  const show = () => {
+    const m = el(); box.classList.toggle('none', !m); if (!m) return;
+    const off = !!locked || (box.id === 'pvw-tl' && onAir(get().id)), idle = m.paused || m.ended;
+    play.hidden = !!locked; play.disabled = bar.disabled = off; play.textContent = idle ? '▶' : '❚❚';
+    play.title = off ? 'This video is live. Use its Settings to move it.' : idle ? 'Play' : 'Pause'; play.setAttribute('aria-label', play.title);
+    bar.max = m.duration; if (!held && !m.seeking) { bar.value = m.currentTime; text(m.currentTime); }
+  };
+  box.replaceChildren(play, bar, time); lines.set(box, show); show();
+  return box;
 }
 const layPrev = h('canvas', { class: 'layPrev', width: 640, height: 360 });
 function paintLayers() { const c = layPrev.getContext('2d'); c.fillStyle = '#000'; c.fillRect(0, 0, 640, 360); drawInput(c, eng.get(sel), 640, 360, eng.get, eng.now()); return layPrev; }
@@ -480,7 +509,7 @@ const PANELS = {
       help('Used for vertical recordings, vertical streams and clips. Titles are fitted to the narrow frame.'),
       vertPrev,
       check('Follow the person', eng.set.follow, (v) => { eng.set.follow = v; save(); panel(); }),
-      ...(eng.set.follow ? [whoPrev, whoText, whoAuto] : []),
+      ...(eng.set.follow ? [whoPrev, h('div', { class: 'whoRow' }, whoFace, whoText), whoAuto, help('The main person is recognised by their clothes, headwear and face, so choose them again if they change clothes. People dressed alike can be mixed up.')] : []),
       field(eng.set.follow ? 'When nobody is found' : 'Move left / right', range(eng.set.vertX, 0, 100, 1, '%', (v) => { eng.set.vertX = v; save(); })),
       h('h3', {}, 'Clips'),
       check('Keep the last 2 minutes ready to save', eng.set.clips, (v) => { eng.set.clips = v; syncClips(); save(); }),
@@ -536,7 +565,7 @@ const PANELS = {
         ...LAYOUTS[p.layout].r.map((_, n) => field('Picture ' + (n + 1), pick(names((x) => x.type !== 'mic' && x.type !== 'replay' && !loops(x.id, i.id)), p.slots[n], (v) => { p.slots[n] = v; eng.mix(); re(); }))),
         field('Gap', range(p.gap, 0, 6, 0.5, '', set('gap'))), field('Background', typed('color', p.bg, set('bg')))],
       color: () => [field('Colour 1', typed('color', p.c1, set('c1'))), field('Colour 2', typed('color', p.c2, set('c2')))],
-      media: () => [h('div', { class: 'row' }, i.mediaEl ? [h('button', { onclick: () => i.mediaEl.play() }, 'Play'), h('button', { onclick: () => i.mediaEl.pause() }, 'Pause'), h('button', { onclick: () => { i.mediaEl.currentTime = 0; } }, 'Back to start')] : []), i.mediaEl ? check('Repeat', p.loop, (v) => { p.loop = v; i.mediaEl.loop = v; save(); }) : null],
+      media: () => [h('div', { class: 'row' }, i.mediaEl ? [h('button', { onclick: () => i.mediaEl.play() }, 'Play'), h('button', { onclick: () => i.mediaEl.pause() }, 'Pause'), h('button', { onclick: () => { i.mediaEl.currentTime = 0; } }, 'Back to start')] : []), i.mediaEl ? timeline(h('div', { class: 'tl' }), () => i) : null, i.mediaEl ? check('Repeat', p.loop, (v) => { p.loop = v; i.mediaEl.loop = v; save(); }) : null],
       replay: () => [h('div', { class: 'row' }, [[5, 0.5], [8, 0.5], [8, 1], [15, 1], [10, 0.25]].map(([s, v]) => h('button', { onclick: () => replay(s, v) }, `Last ${s} s at ${v === 1 ? 'normal' : v * 100 + '%'} speed`))), help('Keeps the last 40 seconds in memory. After the replay the picture returns to what was live before.')],
       ndi: () => [h('p', { class: 'help' }, `${p.source || 'No source chosen'}${i.el ? `, ${i.el.displayWidth} x ${i.el.displayHeight}${i.fps ? ' at ' + +i.fps.toFixed(2) + ' fps' : ''}` : ''}`), h('div', { class: 'row' }, h('button', { onclick: () => chooseNdi((s, low) => { p.source = s; p.low = low; connect(i); panel(); save(); }) }, 'Choose another source')),
         field('Quality', pick({ full: 'Full quality', low: 'Low bandwidth preview' }, p.low ? 'low' : 'full', (v) => { p.low = v === 'low'; connect(i); save(); }))],
@@ -678,6 +707,8 @@ async function header() {
 }
 setInterval(() => header().catch(() => {}), 500);
 
+timeline($('pvw-tl'), () => eng.get(eng.pvw)); timeline($('pgm-tl'), () => eng.get(eng.pgm), true);
+setInterval(() => { for (const [b, show] of lines) if (b.isConnected) show(); else lines.delete(b); }, 100);
 let thumbN = 0;
 function paint() {
   requestAnimationFrame(paint);

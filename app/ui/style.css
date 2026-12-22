@@ -123,3 +123,5 @@ dialog h2 { font-size: 17px; margin-bottom: 12px; }
 .recLv { margin: 0 0 8px; }
 .clips { display: flex; align-items: center; gap: 4px; margin-left: 6px; color: var(--dim); white-space: nowrap; } .clips span { margin-right: 4px; } .clips button { padding: 7px 8px; } .clips[hidden] { display: none; }
 .whoPrev { display: block; width: 100%; aspect-ratio: 16/9; margin: 6px 0; border-radius: 8px; border: 1px solid var(--line); background: #000; cursor: pointer; } .whoPrev[hidden] { display: none; }
+.whoRow { display: flex; align-items: center; gap: 10px; } .whoFace canvas { display: block; width: 48px; height: 48px; border-radius: 50%; border: 2px solid #4c8dff; } .whoFace[hidden] { display: none; }
+.tl { display: flex; align-items: center; gap: 8px; padding: 5px 9px; min-height: 36px; font-size: 12px; } .mon .tl { background: var(--panel); } .mon .tl.none > * { visibility: hidden; } .tl .tlPlay { padding: 3px 0; width: 32px; font-size: 11px; } .tl input { flex: 1; min-width: 0; } .tl span { white-space: nowrap; color: var(--dim); } #panel .tl { padding: 8px 0; }
