@@ -175,7 +175,8 @@ const cards = new Map();
 export const isGraded = (look, g) => g.on && (!!(g.lut && hasLut(g.lut) && g.mix) || !!(g.exp || g.temp || g.tint || g.shadows || g.highs) || look.bright !== 100 || look.contrast !== 100 || look.sat !== 100);
 /** Returns a canvas holding the processed picture, no larger than it needs to be. */
 export function process(src, w, h, need, look, key, g) {
-  const s = Math.min(1, 3840 / w, Math.max(320, need) / w), cw = Math.max(2, Math.round(w * s)), ch = Math.max(2, Math.round(h * s));
+  need = need > 1920 ? 3840 : need > 1000 ? 1920 : need > 400 ? 1000 : 400;
+  const s = Math.min(1, need / w), cw = Math.max(2, Math.round(w * s)), ch = Math.max(2, Math.round(h * s));
   const size = cw > 2000 ? 'full' : cw > 1000 ? 'large' : cw > 400 ? 'medium' : 'small';
   if (!cards.has(size)) cards.set(size, new Card());
   return cards.get(size).run(src, cw, ch, look, key, g);

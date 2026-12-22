@@ -8,6 +8,7 @@ const { studio } = window;
 const $ = (id) => document.getElementById(id);
 const eng = new Engine();
 let openLayer = -1;
+const vertPrev = h('canvas', { class: 'vertPrev', width: 270, height: 480 });
 const layPrev = h('canvas', { class: 'layPrev', width: 640, height: 360 });
 function paintLayers() { const c = layPrev.getContext('2d'); c.fillStyle = '#000'; c.fillRect(0, 0, 640, 360); drawInput(c, eng.get(sel), 640, 360, eng.get, eng.now()); return layPrev; }
 let tab = 'live', sel = null, dests = [], info = {}, keys = {}, remote = null;
@@ -405,7 +406,8 @@ const PANELS = {
       h('div', { class: 'row' }, Object.entries(PRESETS).map(([, p]) => h('button', { onclick: () => destDialog({ ...p, id: 'd' + Date.now().toString(36), on: true, fresh: true }) }, p.name))),
       help('YouTube accepts 4K in HEVC and AV1. Facebook and Twitch get their own 1080p H.264 stream at the same time.'),
       h('h3', {}, 'Recording'),
-      check('Also record a vertical 9:16 copy', recVert, (v) => (recVert = v)),
+      check('Also record a vertical 9:16 copy', recVert, (v) => { recVert = v; panel(); }),
+      ...(recVert ? [vertPrev, help('This is the vertical picture. Video is centred, and titles are fitted to the narrow frame.'), field('Move left / right', range(eng.set.vertX, 0, 100, 1, '%', (v) => { eng.set.vertX = v; save(); }))] : []),
       help(info.recDir ? 'Saved in ' + info.recDir : ''),
       h('button', { onclick: () => studio.call('openRecordings') }, 'Open recordings folder'),
     ];
@@ -528,7 +530,7 @@ const PANELS = {
       check('Keep the whole stream within a budget', plan.on, (v) => { plan.on = v; budget(); save(); panel(); }),
       ...(plan.on ? [field('Total data', typed('number', plan.gb, (v) => { plan.gb = v; budget(); save(); }, { min: 0.5, step: 0.5 })), field('Stream length', typed('number', plan.hours, (v) => { plan.hours = v; budget(); save(); }, { min: 0.25, step: 0.25 })), h('p', { class: 'help', id: 'plan-note' }, planNote())] : [help('Enter gigabytes and hours, and the limits are worked out and adjusted for you, across all destinations.')]),
       h('h3', {}, '1080p H.264 stream'), field('Never above', range(s.compatCap, 1, 9, 0.5, ' Mbps', (v) => { s.compatCap = v; plan.on = false; save(); })),
-      h('h3', {}, 'Vertical 9:16 stream'), field('Never above', range(s.vertCap, 1, 9, 0.5, ' Mbps', (v) => { s.vertCap = v; plan.on = false; save(); })), field('Crop position', range(s.vertX, 0, 100, 1, '%', (v) => { s.vertX = v; save(); })),
+      h('h3', {}, 'Vertical 9:16 stream'), field('Never above', range(s.vertCap, 1, 9, 0.5, ' Mbps', (v) => { s.vertCap = v; plan.on = false; save(); })), field('Move left / right', range(s.vertX, 0, 100, 1, '%', (v) => { s.vertX = v; save(); })),
     ];
   },
   more() {
@@ -607,6 +609,7 @@ function paint() {
   if (++thumbN % 6) return;
   const now = eng.now();
   if (tab === 'input' && sub === 'layers') paintLayers();
+  if (tab === 'live' && recVert) eng.render(eng.now(), vertPrev.getContext('2d'), 270, 480, false);
   for (const [id, cv] of tileCv) { const c = cv.getContext('2d'); c.fillStyle = '#000'; c.fillRect(0, 0, 240, 135); drawInput(c, eng.get(id), 240, 135, eng.get, now); }
 }
 // Not tied to drawing, so levels and the auto director keep working while minimised.

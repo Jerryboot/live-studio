@@ -5,7 +5,10 @@
 const UI = '"Segoe UI Variable Display","Segoe UI",sans-serif';
 const COND = 'Bahnschrift,"Arial Narrow","Segoe UI",sans-serif';
 const SERIF = 'Georgia,"Times New Roman",serif';
-const L = 96, R = 1824, BOTTOM = 1000; // safe left, safe right, lowest edge of graphics
+// The stage graphics are laid out on. Wide is 1920x1080; tall (vertical video) is 900x1600.
+let L, R, BOTTOM, FW, MID, DY, tall; // safe left, safe right, lowest edge of graphics, full width, centre, shift for centred titles
+function stage(v) { tall = v; [L, R, BOTTOM, FW, MID, DY] = v ? [45, 855, 1280, 900, 450, 260] : [96, 1824, 1000, 1920, 960, 0]; }
+stage(false);
 const DARK = '#11141a';
 
 // ---------- helpers ----------
@@ -20,13 +23,14 @@ const on = (h) => { const [r, g, b] = rgb(h).map((v) => { v /= 255; return v <= 
 /** Prepares text: shrinks long lines to fit and measures them. */
 function T(c, s, weight, size, font, max = 1400) {
   s = String(s || '');
+  if (tall && max !== R - L) max = max >= 900 ? 535 : Math.min(max, 170); // a vertical frame has less room
   c.font = `${weight} ${size}px ${font}`;
   let w = c.measureText(s).width;
   if (w > max) { size = Math.max(size * 0.55, size * max / w); c.font = `${weight} ${size}px ${font}`; w = Math.min(max, c.measureText(s).width); }
   return { s, w, font: c.font, max };
 }
 function put(c, t, x, y, color, align = 'left') { c.font = t.font; c.fillStyle = color; c.textAlign = align; c.fillText(t.s, x, y, t.max); }
-const place = (p, w) => (p.pos === 'center' ? 960 - w / 2 : p.pos === 'right' ? R - w : L);
+const place = (p, w) => (p.pos === 'center' ? MID - w / 2 : p.pos === 'right' ? R - w : L);
 function rect(c, x, y, w, h, color, r = 0) { c.fillStyle = color; c.beginPath(); r ? c.roundRect(x, y, w, h, r) : c.rect(x, y, w, h); c.fill(); }
 /** Draws inside a box that opens from the side the graphic sits on. */
 function wipe(c, p, x, y, w, h, k, fn) {
@@ -34,7 +38,7 @@ function wipe(c, p, x, y, w, h, k, fn) {
   const v = w * k, x0 = p.pos === 'right' ? x + w - v : p.pos === 'center' ? x + (w - v) / 2 : x;
   c.save(); c.beginPath(); c.rect(x0, y, v, h); c.clip(); fn(); c.restore();
 }
-function rise(c, y, h, k, fn) { if (k <= 0) return; c.save(); c.beginPath(); c.rect(0, y, 1920, h); c.clip(); c.translate(0, (1 - k) * h); fn(); c.restore(); }
+function rise(c, y, h, k, fn) { if (k <= 0) return; c.save(); c.beginPath(); c.rect(0, y, FW, h); c.clip(); c.translate(0, (1 - k) * h); fn(); c.restore(); }
 function fade(c, k, fn) { if (k <= 0) return; c.save(); c.globalAlpha *= k; fn(); c.restore(); }
 function slant(c, x, y, w, h, color, s = 0.28) { const d = h * s; c.fillStyle = color; c.beginPath(); c.moveTo(x + d, y); c.lineTo(x + w + d, y); c.lineTo(x + w, y + h); c.lineTo(x, y + h); c.fill(); }
 const initials = (s) => String(s || '').trim().split(/\s+/).slice(0, 2).map((w) => [...w][0] || '').join('').toUpperCase();
@@ -59,8 +63,8 @@ export const THIRDS = {
   breaking: { label: 'Breaking news', cat: 'news', tag: 'BREAKING NEWS', wide: true, c1: '#d0021b', c2: '#ffffff', draw(c, p, k) {
     const a = T(c, p.line1, 800, 72, COND, R - L), b = T(c, p.line2, 500, 38, UI, R - L), g = T(c, p.tag, 800, 40, COND, 900), y = BOTTOM - 200;
     wipe(c, { pos: 'left' }, 0, y - 64, L + g.w + 44, 64, part(k, 0, 0.45), () => { rect(c, 0, y - 64, L + g.w + 44, 64, p.c1); put(c, g, L, y - 18, on(p.c1)); });
-    wipe(c, { pos: 'left' }, 0, y, 1920, 122, part(k, 0.15, 0.75), () => { rect(c, 0, y, 1920, 122, p.c2); put(c, a, L, y + 86, on(p.c2)); });
-    wipe(c, { pos: 'left' }, 0, y + 122, 1920, 78, part(k, 0.35, 1), () => { rect(c, 0, y + 122, 1920, 78, DARK); put(c, b, L, y + 174, '#fff'); });
+    wipe(c, { pos: 'left' }, 0, y, FW, 122, part(k, 0.15, 0.75), () => { rect(c, 0, y, FW, 122, p.c2); put(c, a, L, y + 86, on(p.c2)); });
+    wipe(c, { pos: 'left' }, 0, y + 122, FW, 78, part(k, 0.35, 1), () => { rect(c, 0, y + 122, FW, 78, DARK); put(c, b, L, y + 174, '#fff'); });
   } },
   'news-split': { label: 'Reporter and place', cat: 'news', tag: 'LONDON', c1: '#0b5cad', c2: '#11141a', draw(c, p, k) {
     const a = T(c, p.line1, 700, 56, UI), b = T(c, p.line2, 400, 34, UI), g = T(c, p.tag, 700, 34, UI, 460);
@@ -71,8 +75,8 @@ export const THIRDS = {
   bulletin: { label: 'Bulletin with clock', cat: 'news', wide: true, c1: '#e0a100', c2: '#0d2340', draw(c, p, k) {
     const a = T(c, p.line1, 700, 60, UI, 1400), b = T(c, p.line2, 400, 34, UI, 1400), y = BOTTOM - 140;
     const t = T(c, new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), 700, 54, COND, 260);
-    rise(c, y, 140, part(k, 0, 0.7), () => { rect(c, 0, y, 1920, 140, alpha(p.c2, 0.95)); rect(c, 1580, y, 340, 140, p.c1); put(c, t, R, y + 89, on(p.c1), 'right'); });
-    wipe(c, { pos: 'left' }, 0, y - 8, 1920, 8, part(k, 0.3, 1), () => rect(c, 0, y - 8, 1920, 8, p.c1));
+    rise(c, y, 140, part(k, 0, 0.7), () => { rect(c, 0, y, FW, 140, alpha(p.c2, 0.95)); rect(c, tall ? FW - 235 : 1580, y, 340, 140, p.c1); put(c, t, R, y + 89, on(p.c1), 'right'); });
+    wipe(c, { pos: 'left' }, 0, y - 8, FW, 8, part(k, 0.3, 1), () => rect(c, 0, y - 8, FW, 8, p.c1));
     fade(c, part(k, 0.5, 1), () => { put(c, a, L, y + 68, on(p.c2)); put(c, b, L, y + 114, on(p.c2)); });
   } },
 
@@ -133,18 +137,18 @@ export const THIRDS = {
   } },
   scripture: { label: 'Scripture or quote', cat: 'church', wide: true, long: true, c1: '#d4af37', c2: '#0d1424', draw(c, p, k) {
     let size = 50, lines;
-    do { c.font = `400 ${size}px ${SERIF}`; lines = wrap(c, p.line1, 1500); size -= 3; } while (lines.length > 4 && size > 26);
-    lines = lines.slice(0, 6);
+    do { c.font = `400 ${size}px ${SERIF}`; lines = wrap(c, p.line1, R - L - 228 + (tall ? 90 : 0)); size -= 3; } while (lines.length > (tall ? 9 : 4) && size > 26);
+    lines = lines.slice(0, tall ? 12 : 6);
     const f = c.font, lh = (size + 3) * 1.32, h = lines.length * lh + (p.line2 ? 70 : 0) + 64, y = BOTTOM - h;
     fade(c, part(k, 0, 0.6), () => {
       rect(c, L, y, R - L, h, alpha(p.c2, 0.86), 14); rect(c, L + 40, y + 34, 5, h - 68, p.c1);
-      lines.forEach((s, n) => fade(c, part(k, 0.2 + n * 0.1, 0.6 + n * 0.1), () => { c.font = f; c.fillStyle = on(p.c2); c.textAlign = 'left'; c.fillText(s, L + 84, y + 32 + lh * (n + 0.78), 1560); }));
+      lines.forEach((s, n) => fade(c, part(k, 0.2 + n * 0.1, 0.6 + n * 0.1), () => { c.font = f; c.fillStyle = on(p.c2); c.textAlign = 'left'; c.fillText(s, L + 84, y + 32 + lh * (n + 0.78), R - L - 168 + (tall ? 60 : 0)); }));
       put(c, T(c, p.line2, 700, 36, SERIF, 1500), L + 84, y + h - 36, p.c1);
     });
   } },
   ribbon: { label: 'Soft gradient', cat: 'church', c1: '#5b2a86', c2: '#c06c84', draw(c, p, k) {
     const a = T(c, p.line1, 600, 60, UI), b = T(c, p.line2, 400, 36, UI), w = Math.max(a.w, b.w) + 320, right = p.pos === 'right', mid = p.pos === 'center';
-    const x = mid ? 960 - w / 2 : right ? 1920 - w - 0 : 0, y = BOTTOM - 150, tx = mid ? 960 : right ? R : L, al = mid ? 'center' : right ? 'right' : 'left';
+    const x = mid ? MID - w / 2 : right ? FW - w - 0 : 0, y = BOTTOM - 150, tx = mid ? MID : right ? R : L, al = mid ? 'center' : right ? 'right' : 'left';
     const g = c.createLinearGradient(x, 0, x + w, 0);
     if (mid) { g.addColorStop(0, alpha(p.c1, 0)); g.addColorStop(0.25, alpha(p.c1, 0.95)); g.addColorStop(0.75, alpha(p.c2, 0.95)); g.addColorStop(1, alpha(p.c2, 0)); }
     else if (right) { g.addColorStop(0, alpha(p.c2, 0)); g.addColorStop(0.35, alpha(p.c2, 0.95)); g.addColorStop(1, p.c1); }
@@ -200,8 +204,8 @@ export const THIRDS = {
     wipe(c, p, x, y, w, h, part(k, 0, 0.8), () => { rect(c, x, y, w, h, p.c1, 28); put(c, a, x + 48, y + 76, on(p.c1)); put(c, b, x + 48, y + 128, on(p.c1)); });
   } },
   full: { label: 'Full-width title', cat: 'simple', wide: true, c1: '#e5484d', c2: '#0a0c10', draw(c, p, k) {
-    fade(c, part(k, 0, 0.6), () => { rect(c, 0, 380, 1920, 320, alpha(p.c2, 0.74)); put(c, T(c, p.line1, 700, 110, UI, R - L), 960, 520, on(p.c2), 'center'); put(c, T(c, p.line2, 400, 48, UI, R - L), 960, 605, on(p.c2), 'center'); });
-    wipe(c, { pos: 'center' }, 860, 640, 200, 6, part(k, 0.4, 1), () => rect(c, 860, 640, 200, 6, p.c1));
+    fade(c, part(k, 0, 0.6), () => { rect(c, 0, 380 + DY, FW, 320, alpha(p.c2, 0.74)); put(c, T(c, p.line1, 700, 110, UI, R - L), MID, 520 + DY, on(p.c2), 'center'); put(c, T(c, p.line2, 400, 48, UI, R - L), MID, 605 + DY, on(p.c2), 'center'); });
+    wipe(c, { pos: 'center' }, MID - 100, 640 + DY, 200, 6, part(k, 0.4, 1), () => rect(c, MID - 100, 640 + DY, 200, 6, p.c1));
   } },
 };
 
@@ -223,12 +227,13 @@ export function applyStyle(p, id) {
   return Object.assign(p, { style: id, c1: t.c1, c2: t.c2 });
 }
 
-export function drawThird(c, p, prog = 1) {
+export function drawThird(c, p, prog = 1, vertical = false) {
+  stage(vertical);
   const t = THIRDS[p.style] || THIRDS.bar;
   if (prog <= 0) return;
   c.save();
-  const s = t.wide ? 1 : (p.size || 100) / 100;
-  if (s !== 1) { const ax = p.pos === 'center' ? 960 : p.pos === 'right' ? R : L; c.translate(ax, BOTTOM); c.scale(s, s); c.translate(-ax, -BOTTOM); }
+  const s = t.wide ? 1 : Math.min(tall ? 1 : 9, (p.size || 100) / 100);
+  if (s !== 1) { const ax = p.pos === 'center' ? MID : p.pos === 'right' ? R : L; c.translate(ax, BOTTOM); c.scale(s, s); c.translate(-ax, -BOTTOM); }
   let k = prog;
   if (p.anim === 'none') k = 1;
   else if (p.anim === 'fade' || p.anim === 'up') { const e = ease(prog); c.globalAlpha *= e; if (p.anim === 'up') c.translate(0, (1 - e) * 220); k = 1; }

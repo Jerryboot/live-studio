@@ -1,5 +1,5 @@
 // Engine: frame clock, transitions, audio mixer, encoders, data control, replay.
-import { drawInput, isOverlayType, insideOf } from './inputs.js';
+import { drawInput, isOverlayType, insideOf, vertical } from './inputs.js';
 
 const { studio } = window;
 export const CODECS = {
@@ -48,7 +48,7 @@ export class Engine extends EventTarget {
     if (this.idx >= 0 && this.feedCount && due - this.idx > 1) this.stats.late += due - this.idx - 1;
     this.idx = due;
     const t = performance.now();
-    this.render(now);
+    this.at = now; this.render(now);
     this.encode(due, fps);
     if (due % 2 === 0) this.preview(now);
     this.stats.frames++;
@@ -57,8 +57,9 @@ export class Engine extends EventTarget {
   }
   fpsReset() { this.t0 = performance.now(); this.idx = -1; this.audioOff = null; }
 
-  render(now) {
-    const c = this.ctx, W = this.canvas.width, H = this.canvas.height;
+  /** Draws the programme. The vertical version is composed separately, with step = false so animations advance once. */
+  render(now, c = this.ctx, W = this.canvas.width, H = this.canvas.height, step = true) {
+    vertical.x = +this.set.vertX;
     const draw = (id) => drawInput(c, this.get(id), W, H, this.get, now);
     c.globalAlpha = 1; c.fillStyle = '#000'; c.fillRect(0, 0, W, H);
     const T = this.trans;
@@ -79,37 +80,36 @@ export class Engine extends EventTarget {
         case 'black':
           if (p < 0.5) layer(T.from, () => { c.globalAlpha = 1 - p * 2; }); else layer(T.to, () => { c.globalAlpha = p * 2 - 1; }); break;
         case 'blur':
-          this.blend(T, draw, e);
-          this.selfBlur(Math.sin(p * Math.PI) * 28); break;
-        default: this.blend(T, draw, e);
+          this.blend(T, draw, e, c, W, H);
+          this.selfBlur(Math.sin(p * Math.PI) * 28, c, W, H); break;
+        default: this.blend(T, draw, e, c, W, H);
       }
-      if (p >= 1 && T.start !== null) { this.trans = null; this.emit('change'); }
+      if (step && p >= 1 && T.start !== null) { this.trans = null; this.emit('change'); }
     } else draw(this.pgm);
     for (const o of this.overlays) {
       const goal = o.on ? 1 : 0, ti = this.get(o.id), third = ti?.type === 'title' ? ti : null;
       const secs = !third ? 0.35 : third.p.anim === 'none' ? 0.001 : third.p.anim === 'template' ? 0.8 : 0.4;
-      o.a += Math.sign(goal - o.a) * Math.min(Math.abs(goal - o.a), 1 / (this.set.fps * secs));
+      if (step) o.a += Math.sign(goal - o.a) * Math.min(Math.abs(goal - o.a), 1 / (this.set.fps * secs));
       if (third) { if (o.a > 0) drawInput(c, third, W, H, this.get, now, 0, o.a); continue; }
       if (o.a > 0 && o.id) { const e = o.a * o.a * (3 - 2 * o.a); c.save(); c.globalAlpha = e; c.translate(0, (1 - e) * H * 0.04); draw(o.id); c.restore(); }
     }
-    this.ftb += Math.sign(this.ftbTarget - this.ftb) * Math.min(Math.abs(this.ftbTarget - this.ftb), 1 / (this.set.fps * 0.8));
+    if (step) this.ftb += Math.sign(this.ftbTarget - this.ftb) * Math.min(Math.abs(this.ftbTarget - this.ftb), 1 / (this.set.fps * 0.8));
     if (this.ftb > 0) { c.globalAlpha = this.ftb; c.fillStyle = '#000'; c.fillRect(0, 0, W, H); c.globalAlpha = 1; }
     if (this.ac) this.duck.gain.value = 1 - this.ftb;
   }
-  blend(T, draw, e) {
-    const c = this.ctx;
+  blend(T, draw, e, c, W, H) {
     draw(T.from);
     c.save(); c.globalAlpha = e; c.fillStyle = '#000';
     // Graphics with transparency need the old picture dimmed underneath them.
     const to = this.get(T.to);
-    if (!to || isOverlayType(to) || to.key.on) c.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    if (!to || isOverlayType(to) || to.key.on) c.fillRect(0, 0, W, H);
     draw(T.to); c.restore();
   }
-  selfBlur(px) {
+  selfBlur(px, c, W, H) {
     if (px < 1) return;
     const s = this.small ||= Object.assign(document.createElement('canvas'), { width: 480, height: 270 });
-    const g = s.getContext('2d'); g.filter = `blur(${px / 4}px)`; g.drawImage(this.canvas, 0, 0, 480, 270);
-    this.ctx.drawImage(s, 0, 0, this.canvas.width, this.canvas.height);
+    const g = s.getContext('2d'); g.filter = `blur(${px / 4}px)`; g.drawImage(c.canvas, 0, 0, 480, 270);
+    c.drawImage(s, 0, 0, W, H);
   }
   preview(now) {
     const c = this.pctx; c.fillStyle = '#000'; c.fillRect(0, 0, 960, 540);
@@ -390,10 +390,8 @@ class Feed {
     let src = this.eng.canvas;
     if (this.cv) {
       this.cx.imageSmoothingQuality = 'high';
-      if (this.name === 'vertical') {
-        const cw = src.height * 9 / 16;
-        this.cx.drawImage(src, (src.width - cw) * this.eng.set.vertX / 100, 0, cw, src.height, 0, 0, s.w, s.h);
-      } else this.cx.drawImage(src, 0, 0, s.w, s.h);
+      if (this.name === 'vertical') this.eng.render(this.eng.at, this.cx, s.w, s.h, false);
+      else this.cx.drawImage(src, 0, 0, s.w, s.h);
       src = this.cv;
     }
     const f = new VideoFrame(src, { timestamp: ts, duration: Math.round(1e6 / s.fps) });

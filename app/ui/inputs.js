@@ -72,6 +72,11 @@ function drawLayers(c, i, W, H, get, now, depth, prog) {
     if (!child) continue;
     c.save();
     c.globalAlpha *= a * prog * l.opacity / 100;
+    if (H > W) {
+      if (l.pos === 'full' || l.size >= 92) drawInput(c, child, W, H, get, now, depth + 1);
+      else { const [X, Y, w, h] = tallBox(x, y, l.size, W, H); c.translate(X, Y); c.beginPath(); c.rect(0, 0, w, h); c.clip(); drawInput(c, child, w, h, get, now, depth + 1); }
+      c.restore(); continue;
+    }
     c.translate(x / 100 * W, y / 100 * H); c.scale(s, s);
     c.beginPath(); c.rect(0, 0, W, H); c.clip();
     drawInput(c, child, W, H, get, now, depth + 1);
@@ -284,15 +289,18 @@ function round(c, x, y, w, h, r) { c.beginPath(); c.roundRect(x, y, w, h, r); c.
 
 const GFX = {
   // Drawn in a 1920x1080 space, scaled to the real output so text stays sharp in 4K.
-  title(c, p, _now, prog) { drawThird(c, p, prog); },
-  ticker(c, p, now) {
+  // V is true for a vertical frame, which is 900x1600 instead.
+  title(c, p, _now, prog, V) { drawThird(c, p, prog, V); },
+  ticker(c, p, now, _k, V) {
+    if (V) c.translate(0, 400);
     c.fillStyle = 'rgba(10,12,16,.92)'; c.fillRect(0, 1000, 1920, 80);
     c.fillStyle = p.accent; c.fillRect(0, 994, 1920, 6);
     c.font = `600 42px ${FONT}`; c.fillStyle = '#fff';
     const s = p.text + '        ', w = Math.max(50, c.measureText(s).width);
     for (let x = -((now / 1000 * p.speed) % w); x < 1920; x += w) text(c, s, x, 1055);
   },
-  score(c, p) {
+  score(c, p, _now, _k, V) {
+    if (V) c.translate(40, 90);
     const y = 50;
     c.fillStyle = 'rgba(10,12,16,.92)'; round(c, 60, y, 700, 96, 10);
     c.fillStyle = p.homeColor; c.fillRect(60, y + 10, 10, 76);
@@ -308,8 +316,9 @@ const GFX = {
       c.fillStyle = '#fff'; text(c, p.info, 410, y + 129);
     }
   },
-  timer(c, p) {
-    if (p.bg) { const g = c.createLinearGradient(0, 0, 1920, 1080); g.addColorStop(0, '#14304f'); g.addColorStop(1, '#0b1220'); c.fillStyle = g; c.fillRect(0, 0, 1920, 1080); }
+  timer(c, p, _now, _k, V) {
+    const [W, H] = V ? [900, 1600] : [1920, 1080];
+    if (p.bg) { const g = c.createLinearGradient(0, 0, W, H); g.addColorStop(0, '#14304f'); g.addColorStop(1, '#0b1220'); c.fillStyle = g; c.fillRect(0, 0, W, H); }
     let s;
     if (p.mode === 'clock') s = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     else {
@@ -317,10 +326,15 @@ const GFX = {
       s = (t >= 3600 ? Math.floor(t / 3600) + ':' : '') + z(Math.floor(t / 60) % 60) + ':' + z(t % 60);
     }
     c.textAlign = 'center'; c.fillStyle = '#fff'; c.shadowColor = 'rgba(0,0,0,.6)'; c.shadowBlur = 20;
-    c.font = `400 72px ${FONT}`; text(c, p.label, 960, 400, 1800);
-    c.font = `700 300px ${FONT}`; text(c, s, 960, 700, 1800);
+    const dy = V ? 260 : 0;
+    const line = (str, weight, size, y) => {
+      c.font = `${weight} ${size}px ${FONT}`;
+      if (V) c.font = `${weight} ${Math.min(size, size * 780 / Math.max(1, c.measureText(str).width))}px ${FONT}`;
+      text(c, str, W / 2, y + dy, V ? 800 : 1800);
+    };
+    line(p.label, 400, 72, 400); line(s, 700, 300, 700);
   },
-  color(c, p) { const g = c.createLinearGradient(0, 0, 1920, 1080); g.addColorStop(0, p.c1); g.addColorStop(1, p.c2); c.fillStyle = g; c.fillRect(0, 0, 1920, 1080); },
+  color(c, p, _now, _k, V) { const W = V ? 900 : 1920, H = V ? 1600 : 1080, g = c.createLinearGradient(0, 0, W, H); g.addColorStop(0, p.c1); g.addColorStop(1, p.c2); c.fillStyle = g; c.fillRect(0, 0, W, H); },
   test(c, _p, now) {
     ['#c0c0c0', '#c0c000', '#00c0c0', '#00c000', '#c000c0', '#c00000', '#0000c0'].forEach((k, n) => { c.fillStyle = k; c.fillRect(n * 1920 / 7, 0, 1920 / 7 + 1, 800); });
     const g = c.createLinearGradient(0, 0, 1920, 0); g.addColorStop(0, '#000'); g.addColorStop(1, '#fff'); c.fillStyle = g; c.fillRect(0, 800, 1920, 280);
@@ -332,6 +346,13 @@ const GFX = {
 /** Graphics that are meant to sit over a picture rather than fill the frame. */
 export const isOverlayType = (i) => ['title', 'ticker', 'score'].includes(i.type);
 
+/** Side-to-side position of video in a vertical frame, 0 to 100. 50 is the middle. */
+export const vertical = { x: 50 };
+/** Where a small window from the wide picture goes in a vertical frame: same corner, larger, fully visible. */
+function tallBox(x, y, size, W, H) {
+  const w = Math.min(0.92, size / 100 * 1.6) * W, h = w * 9 / 16, m = 0.04 * W, f = (v) => Math.min(1, Math.max(0, size >= 100 ? 0.5 : v / (100 - size)));
+  return [m + f(x) * (W - 2 * m - w), m + f(y) * (H - 2 * m - h), w, h];
+}
 const drawing = []; // guards against an input that ends up inside itself
 export function drawInput(c, i, W, H, get, now, depth = 0, prog = 1) {
   if (!i || depth > 3 || drawing.includes(i)) return;
@@ -340,14 +361,18 @@ export function drawInput(c, i, W, H, get, now, depth = 0, prog = 1) {
 }
 function drawBase(c, i, W, H, get, now, depth, prog) {
   c.save();
-  const L = i.look;
+  const L = i.look, V = H > W;
   if (GFX[i.type]) {
-    c.scale(W / 1920, H / 1080);
-    GFX[i.type](c, i.p, now, prog);
+    if (V && i.type === 'test') { c.translate((W - H * 16 / 9) / 2, 0); c.scale(H / 1080, H / 1080); }
+    else c.scale(W / (V ? 900 : 1920), H / (V ? 1600 : 1080));
+    GFX[i.type](c, i.p, now, prog, V);
   } else if (i.type === 'scene') {
     c.fillStyle = i.p.bg; c.fillRect(0, 0, W, H);
-    const g = i.p.gap / 200;
+    const g = i.p.gap / 200, pip = i.p.layout.startsWith('pip');
     LAYOUTS[i.p.layout].r.forEach(([x, y, w, h], n) => {
+      // Columns become rows in a vertical frame, so nobody is cut in half.
+      if (V && !pip && i.p.layout !== 'quad') [x, y, w, h] = [y, x, h, w];
+      if (V && pip && n) { const b = tallBox(x, y, w, W, H); [x, y, w, h] = [b[0] / W * 100, b[1] / H * 100, b[2] / W * 100, b[3] / H * 100]; }
       const ch = get(i.p.slots[n]);
       if (!ch || ch === i) return;
       const full = w === 100 && h === 100, m = full ? 0 : g * W;
@@ -355,25 +380,26 @@ function drawBase(c, i, W, H, get, now, depth, prog) {
       c.save();
       c.beginPath(); c.roundRect(X, Y, w2, h2, full ? 0 : W * 0.005); c.clip();
       // Slots are filled edge to edge, so scale the child up and centre it.
-      const s = Math.max(w2 / W, h2 / H);
-      c.translate(X + (w2 - W * s) / 2, Y + (h2 - H * s) / 2);
+      const [cw, chh] = V && !full ? [1920, 1080] : [W, H], s = Math.max(w2 / cw, h2 / chh);
+      c.translate(X + (w2 - cw * s) / 2, Y + (h2 - chh * s) / 2);
       c.scale(s, s);
-      drawInput(c, ch, W, H, get, now, depth + 1);
+      drawInput(c, ch, cw, chh, get, now, depth + 1);
       c.restore();
     });
   } else {
     const d = dims(i);
     if (d) {
       const [w, h] = d;
-      const s = (L.fit === 'cover' ? Math.max(W / w, H / h) : Math.min(W / w, H / h)) * L.zoom / 100;
+      const s = (V || L.fit === 'cover' ? Math.max(W / w, H / h) : Math.min(W / w, H / h)) * L.zoom / 100;
       const m = c.getTransform(); // how many real pixels the picture will cover
       const src = i.key.on || isGraded(L, i.grade) ? process(i.el, w, h, Math.ceil(w * s * Math.hypot(m.a, m.b)), L, i.key, i.grade) : i.el;
-      c.translate(W / 2 + L.x / 100 * W, H / 2 + L.y / 100 * H);
+      const side = V ? (50 - vertical.x) / 100 * Math.max(0, w * s - W) : 0;
+      c.translate(W / 2 + side + L.x / 100 * (V ? H * 16 / 9 : W), H / 2 + L.y / 100 * H);
       if (L.flip) c.scale(-1, 1);
       c.imageSmoothingQuality = 'high';
       c.drawImage(src, -w * s / 2, -h * s / 2, w * s, h * s);
     } else if (i.type !== 'replay' && depth === 0) {
-      c.fillStyle = '#8b93a1'; c.textAlign = 'center'; c.font = `500 ${H * 0.05}px ${FONT}`;
+      c.fillStyle = '#8b93a1'; c.textAlign = 'center'; c.font = `500 ${Math.min(W, H) * 0.05}px ${FONT}`;
       c.fillText(i.status || (i.type === 'mic' || i.mediaEl ? i.name : 'No picture'), W / 2, H / 2, W * 0.9);
     }
   }
