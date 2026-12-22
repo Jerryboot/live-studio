@@ -1,5 +1,6 @@
 // Engine: frame clock, transitions, audio mixer, encoders, data control, replay.
-import { drawInput, isOverlayType, insideOf, vertical } from './inputs.js';
+import { drawInput, insideOf, vertical } from './inputs.js';
+import { Mix } from './mix.js';
 import { Follower } from './follow.js';
 
 const { studio } = window;
@@ -14,20 +15,15 @@ export class Engine extends EventTarget {
   constructor() {
     super();
     this.inputs = new Map();
-    this.pgm = null; this.pvw = null;
-    this.trans = null; // {from,to,start,dur,type,t}
-    this.ftb = 0; this.ftbTarget = 0;
-    this.overlays = [null, null, null, null].map(() => ({ id: '', on: false, a: 0 }));
     this.set = { res: 2160, fps: 30, codec: 'hevc', quality: 'balanced', cap: 14, compatCap: 4.5, vertCap: 4.5, vertX: 50, follow: true, audioK: 160, transType: 'fade', transMs: 500, hold: 10, clips: true, replay: true };
     this.feeds = new Map();
-    this.canvas = document.createElement('canvas');
-    this.ctx = this.canvas.getContext('2d', { alpha: false, desynchronized: true });
     this.pcanvas = Object.assign(document.createElement('canvas'), { width: 960, height: 540 });
     this.pctx = this.pcanvas.getContext('2d', { alpha: false });
     this.get = (id) => this.inputs.get(id);
+    // The main mix is the show. Other mixes have their own live picture. cur is the one being operated.
+    this.main = this.cur = new Mix(this, 'main', 'Main'); this.mixes = [this.main];
     this.stats = { frames: 0, late: 0, ms: 0, fps: 0 };
     this.follower = new Follower(this);
-    this.resize();
     this.audio();
     this.t0 = performance.now(); this.idx = -1;
     // Timers in a worker keep running at full speed when the window is hidden.
@@ -35,12 +31,14 @@ export class Engine extends EventTarget {
     this.clock.onmessage = () => this.tick();
   }
   emit(name, detail) { this.dispatchEvent(new CustomEvent(name, { detail })); }
-  get shared() { return ['main', 'compat', 'vertical'].some((n) => this.feeds.has(n)); }
+  get shared() { return [...this.feeds.values()].some((f) => !f.spec.local && !f.spec.pair); }
   get busy() { return this.shared || !!this.pair; }
-  resize() {
-    const h = +this.set.res;
-    this.canvas.width = h * 16 / 9; this.canvas.height = h;
-  }
+  resize() { this.mixes.forEach((m) => m.resize()); }
+  /** The mix a feed shows. Feeds of other mixes are named "m2:compat". */
+  mixOf(feed) { return this.mixes.find((m) => feed.startsWith(m.id + ':')) || this.main; }
+  /** Where a mix is being sent, so it is only drawn when something needs it. */
+  feedsOf(m) { return [...this.feeds.keys()].filter((n) => n.includes(':') && this.mixOf(n) === m); }
+  needs(m) { return m === this.main || m === this.cur || this.feedsOf(m).length > 0 || !!this.screens?.used.includes(m.id); }
   now() { return performance.now() - this.t0; }
 
   // ---------- frame loop ----------
@@ -51,7 +49,10 @@ export class Engine extends EventTarget {
     if (this.idx >= 0 && this.feedCount && due - this.idx > 1) this.stats.late += due - this.idx - 1;
     this.idx = due;
     const t = performance.now();
-    this.at = now; this.follower.tick(now); this.render(now);
+    this.at = now; this.follower.tick(now);
+    for (const m of this.mixes) if (this.needs(m)) m.render(now);
+    if (this.ac) this.duck.gain.value = 1 - this.ftb;
+    this.screens?.paint(now);
     this.encode(due, fps);
     if (due % 2 === 0) this.preview(now);
     this.stats.frames++;
@@ -60,91 +61,17 @@ export class Engine extends EventTarget {
   }
   fpsReset() { this.t0 = performance.now(); this.idx = -1; this.audioOff = null; }
 
-  /** Draws the programme. The vertical version is composed separately, with step = false so animations advance once. */
-  render(now, c = this.ctx, W = this.canvas.width, H = this.canvas.height, step = true) {
-    vertical.x = +this.set.vertX;
-    const draw = (id) => drawInput(c, this.get(id), W, H, this.get, now);
-    c.globalAlpha = 1; c.fillStyle = '#000'; c.fillRect(0, 0, W, H);
-    const T = this.trans;
-    if (T) {
-      if (T.start !== null) T.t = Math.min(1, (now - T.start) / T.dur);
-      const p = T.t, e = p * p * (3 - 2 * p);
-      const layer = (id, f) => { c.save(); f(); draw(id); c.restore(); };
-      // globalAlpha is inherited by drawInput, so a fade is two passes over black.
-      switch (T.type) {
-        case 'wipe':
-          layer(T.from, () => {});
-          c.save(); c.beginPath(); c.rect(0, 0, W * e, H); c.clip(); c.fillStyle = '#000'; c.fillRect(0, 0, W, H); draw(T.to); c.restore(); break;
-        case 'slide':
-          layer(T.from, () => c.translate(-W * e, 0)); layer(T.to, () => c.translate(W * (1 - e), 0)); break;
-        case 'zoom':
-          layer(T.from, () => { const s = 1 + e * 0.6; c.translate(W / 2 * (1 - s), H / 2 * (1 - s)); c.scale(s, s); });
-          layer(T.to, () => { c.globalAlpha = e; }); break;
-        case 'black':
-          if (p < 0.5) layer(T.from, () => { c.globalAlpha = 1 - p * 2; }); else layer(T.to, () => { c.globalAlpha = p * 2 - 1; }); break;
-        case 'blur':
-          this.blend(T, draw, e, c, W, H);
-          this.selfBlur(Math.sin(p * Math.PI) * 28, c, W, H); break;
-        default: this.blend(T, draw, e, c, W, H);
-      }
-      if (step && p >= 1 && T.start !== null) { this.trans = null; this.emit('change'); }
-    } else draw(this.pgm);
-    for (const o of this.overlays) {
-      const goal = o.on ? 1 : 0, ti = this.get(o.id), third = ti?.type === 'title' ? ti : null;
-      const secs = !third ? 0.35 : third.p.anim === 'none' ? 0.001 : third.p.anim === 'template' ? 0.8 : 0.4;
-      if (step) o.a += Math.sign(goal - o.a) * Math.min(Math.abs(goal - o.a), 1 / (this.set.fps * secs));
-      if (third) { if (o.a > 0) drawInput(c, third, W, H, this.get, now, 0, o.a); continue; }
-      if (o.a > 0 && o.id) { const e = o.a * o.a * (3 - 2 * o.a); c.save(); c.globalAlpha = e; c.translate(0, (1 - e) * H * 0.04); draw(o.id); c.restore(); }
-    }
-    if (step) this.ftb += Math.sign(this.ftbTarget - this.ftb) * Math.min(Math.abs(this.ftbTarget - this.ftb), 1 / (this.set.fps * 0.8));
-    if (this.ftb > 0) { c.globalAlpha = this.ftb; c.fillStyle = '#000'; c.fillRect(0, 0, W, H); c.globalAlpha = 1; }
-    if (this.ac) this.duck.gain.value = 1 - this.ftb;
-  }
-  blend(T, draw, e, c, W, H) {
-    draw(T.from);
-    c.save(); c.globalAlpha = e; c.fillStyle = '#000';
-    // Graphics with transparency need the old picture dimmed underneath them.
-    const to = this.get(T.to);
-    if (!to || isOverlayType(to) || to.key.on) c.fillRect(0, 0, W, H);
-    draw(T.to); c.restore();
-  }
-  selfBlur(px, c, W, H) {
-    if (px < 1) return;
-    const s = this.small ||= Object.assign(document.createElement('canvas'), { width: 480, height: 270 });
-    const g = s.getContext('2d'); g.filter = `blur(${px / 4}px)`; g.drawImage(c.canvas, 0, 0, 480, 270);
-    c.drawImage(s, 0, 0, W, H);
-  }
+  render(...a) { this.main.render(...a); }
   preview(now) {
     const c = this.pctx; c.fillStyle = '#000'; c.fillRect(0, 0, 960, 540);
-    drawInput(c, this.get(this.pvw), 960, 540, this.get, now);
+    drawInput(c, this.get(this.cur.pvw), 960, 540, this.get, now);
   }
 
   // ---------- switching ----------
-  begin(type, start) {
-    if (!this.pvw || this.pvw === this.pgm || this.trans) return false;
-    const from = this.pgm, to = this.pvw;
-    this.trans = { from, to, type, start, dur: +this.set.transMs, t: 0 };
-    this.pgm = to; this.pvw = from;
-    this.onAir(to); this.emit('change');
-    return true;
-  }
-  auto(type = this.set.transType) { return this.begin(type, this.now()); }
-  cut() {
-    if (!this.pvw || this.pvw === this.pgm) return;
-    this.trans = null;
-    [this.pgm, this.pvw] = [this.pvw, this.pgm];
-    this.onAir(this.pgm); this.emit('change');
-  }
-  /** Manual fader: 0..1 */
-  tbar(v) {
-    if (!this.trans && v > 0 && v < 1) this.begin(this.set.transType, null);
-    if (this.trans && this.trans.start === null) {
-      this.trans.t = v;
-      if (v >= 1) { this.trans = null; this.emit('change'); }
-      else if (v <= 0) { [this.pgm, this.pvw] = [this.trans.from, this.trans.to]; this.trans = null; this.emit('change'); }
-    }
-  }
-  take(id) { if (!this.get(id) || id === this.pgm) return; const keep = this.pvw; this.pvw = id; this.cut(); if (keep && keep !== id) this.pvw = keep; this.emit('change'); }
+  auto(type) { return this.main.auto(type); }
+  cut() { this.main.cut(); }
+  tbar(v) { this.main.tbar(v); }
+  take(id) { this.main.take(id); }
   onAir(id) {
     // Start this video and any video showing inside it.
     for (const x of this.shown([id])) { const i = this.get(x); if (i?.type === 'media' && i.mediaEl) { if (i.mediaEl.ended) i.mediaEl.currentTime = 0; i.mediaEl.play().catch(() => {}); } }
@@ -216,7 +143,7 @@ export class Engine extends EventTarget {
     ids.forEach((id) => walk(id, 0));
     return seen;
   }
-  get airing() { return this.shown([this.pgm, ...this.overlays.filter((o) => o.on).map((o) => o.id)]); }
+  get airing() { return this.shown([...this.mixes.flatMap((m) => m.live), ...(this.screens?.used || [])]); }
   mix() {
     for (const i of this.inputs.values()) {
       if (!i.node) continue;
@@ -314,6 +241,7 @@ export class Engine extends EventTarget {
     this.aenc.configure({ codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: this.set.audioK * 1000 });
   }
   feedSpec(name) {
+    name = name.split(':').pop();
     const s = this.set, H = +s.res, fps = +s.fps;
     if (name === 'main') return { codec: s.codec, w: H * 16 / 9, h: H, fps, step: 1, cap: s.cap, keySec: 4 };
     if (name === 'pair') return { codec: s.codec, w: H * 16 / 9, h: H, fps, step: 1, cap: s.cap, keySec: 4, pair: true };
@@ -377,8 +305,8 @@ export class Engine extends EventTarget {
     const run = (input.run = { q: [], live: true });
     const dec = (run.dec = new VideoDecoder({ output: (v) => (run.live ? run.q.push(v) : v.close()), error: (e) => this.fail('replay', e) }));
     dec.configure({ ...f.decoderConfig, hardwareAcceleration: 'prefer-hardware' });
-    const back = this.pgm;
-    this.take(input.id);
+    const mix = this.cur, back = mix.pgm;
+    mix.take(input.id);
     let n = 0, t0 = null;
     const step = () => {
       if (!run.live) return;
@@ -388,7 +316,7 @@ export class Engine extends EventTarget {
       const at = first + (performance.now() - t0) * 1000 * speed;
       while (run.q.length && run.q[0].timestamp <= at) { input.el?.close(); input.el = run.q.shift(); }
       if (run.end && !run.q.length) {
-        if (this.pgm === input.id && back && back !== input.id) { this.pvw = back; this.auto(); }
+        if (mix.pgm === input.id && back && back !== input.id) { mix.pvw = back; mix.auto(); }
         setTimeout(() => { if (input.run === run) this.stopReplay(input); }, +this.set.transMs + 200);
         return;
       }
@@ -421,6 +349,9 @@ export class Engine extends EventTarget {
   }
 }
 
+// eng.pgm, eng.pvw and so on are the main mix.
+for (const k of ['pgm', 'pvw', 'trans', 'ftb', 'ftbTarget', 'overlays', 'canvas']) Object.defineProperty(Engine.prototype, k, { get() { return this.main[k]; }, set(v) { this.main[k] = v; } });
+
 const bytes = (d) => (d instanceof ArrayBuffer ? new Uint8Array(d) : new Uint8Array(d.buffer, d.byteOffset, d.byteLength)).slice();
 
 /** Builds the AV1 configuration record from the first key frame. */
@@ -451,9 +382,9 @@ export function av1Config(data) {
 /** One encoded version of the programme. Any number of destinations share it. */
 class Feed {
   constructor(eng, name, spec) {
-    Object.assign(this, { eng, name, spec, full: 0, ring: [], sentBits: 0, factor: 1, wantKey: true, lastKey: -1e9, skipped: 0, qNow: 0, rate: 0, win: [] });
+    Object.assign(this, { eng, name, kind: name.split(':').pop(), mix: eng.mixOf(name), spec, full: 0, ring: [], sentBits: 0, factor: 1, wantKey: true, lastKey: -1e9, skipped: 0, qNow: 0, rate: 0, win: [] });
     this.c = CODECS[spec.codec];
-    if (name !== 'main' && !(name === 'pair' && !eng.pair.pic)) { this.cv = new OffscreenCanvas(spec.w, spec.h); this.cx = this.cv.getContext('2d', { alpha: false }); }
+    if (this.kind !== 'main' && !(name === 'pair' && !eng.pair.pic)) { this.cv = new OffscreenCanvas(spec.w, spec.h); this.cx = this.cv.getContext('2d', { alpha: false }); }
   }
   async open() {
     const s = this.spec;
@@ -471,7 +402,7 @@ class Feed {
     this.enc = new VideoEncoder({ output: (c, m) => this.out(c, m), error: (e) => { this.eng.fail(this.name, e); } });
     this.enc.configure(cfg);
   }
-  get capBps() { return (this.name === 'main' ? this.eng.set.cap : this.name === 'compat' ? this.eng.set.compatCap : this.name === 'vertical' ? this.eng.set.vertCap : this.spec.cap) * 1e6 * this.factor; }
+  get capBps() { return (this.kind === 'main' ? this.eng.set.cap : this.kind === 'compat' ? this.eng.set.compatCap : this.kind === 'vertical' ? this.eng.set.vertCap : this.spec.cap) * 1e6 * this.factor; }
   push(idx, ts) {
     if (this.enc?.state !== 'configured') return;
     if (this.enc.encodeQueueSize > 6) { this.skipped++; return; }
@@ -481,11 +412,11 @@ class Feed {
       this.full -= this.capBps / s.fps; this.saved = (this.saved || 0) + 1;
       return;
     }
-    let src = this.eng.canvas;
+    let src = this.mix.canvas;
     if (this.cv) {
       this.cx.imageSmoothingQuality = 'high';
       if (s.pair && this.eng.pair?.pic) this.eng.drawPic(this.cx, s.w, s.h, this.eng.pair.pic);
-      else if (s.h > s.w) this.eng.render(this.eng.at, this.cx, s.w, s.h, false);
+      else if (s.h > s.w) this.mix.render(this.eng.at, this.cx, s.w, s.h, false);
       else this.cx.drawImage(src, 0, 0, s.w, s.h);
       src = this.cv;
     }

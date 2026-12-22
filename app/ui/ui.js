@@ -1,5 +1,7 @@
 import { Engine, CODECS, TRANSITIONS } from './engine.js';
 import { TYPES, LAYOUTS, makeInput, saveInput, openInput, closeInput, drawInput, webFrame, isOverlayType, insideOf, switchLayer, layerXY, LAYER_POS, dims } from './inputs.js';
+import { Mix, MAX_MIXES } from './mix.js';
+import { Screens } from './screens.js';
 import { prepareLuts, GRADE, LUTS, LUT_GROUPS, addCube, hasLut, lutLabel, process } from './grade.js';
 
 import { THIRDS, CATEGORIES, ANIMATIONS, applyStyle, upgradeTitle, drawThird } from './lowerthirds.js';
@@ -47,7 +49,7 @@ function timeline(box, get, locked) {
   const text = (t) => { const m = el(); if (m) time.textContent = locked ? `${clock(m.duration - t)} left` : `${clock(t)} / ${clock(m.duration)}`; };
   const show = () => {
     const m = el(); box.classList.toggle('none', !m); if (!m) return;
-    const both = eng.pvw === eng.pgm; box.classList.toggle('hot', !locked && box.id === 'pvw-tl' && both);
+    const both = eng.cur.pvw === eng.cur.pgm; box.classList.toggle('hot', !locked && box.id === 'pvw-tl' && both);
     const off = !!locked || (box.id === 'pvw-tl' && onAir(get().id) && !both), idle = m.paused || m.ended;
     play.hidden = !!locked; play.disabled = bar.disabled = off; play.textContent = idle ? '▶' : '❚❚';
     play.title = off ? 'This video is live. Use its Settings to move it.' : idle ? 'Play' : 'Pause'; play.setAttribute('aria-label', play.title);
@@ -112,6 +114,7 @@ let saveT;
 function save() {
   clearTimeout(saveT);
   saveT = setTimeout(() => studio.call('saveShow', { v: 1, set: eng.set, inputs: [...eng.inputs.values()].map(saveInput), pgm: eng.pgm, pvw: eng.pvw,
+    mixes: eng.mixes.slice(1).map((m) => ({ id: m.id, name: m.name, rec: m.rec, pgm: m.pgm, pvw: m.pvw, overlays: m.overlays.map((o) => o.id) })), screens: screens.save(),
     overlays: eng.overlays.map((o) => o.id), dests, listen, pair, director: { ...director }, plan: { on: plan.on, gb: plan.gb, hours: plan.hours } }).catch((e) => toast('Could not save: ' + clean(e))), 400);
 }
 
@@ -127,25 +130,24 @@ async function add(type, p = {}, name) {
   const i = makeInput(type, { p, name });
   eng.inputs.set(i.id, i);
   await connect(i);
-  if (isOverlayType(i)) { const o = eng.overlays.find((x) => !x.id); if (o) o.id = i.id; }
+  if (isOverlayType(i)) { const o = eng.cur.overlays.find((x) => !x.id); if (o) o.id = i.id; }
   else if (type === 'replay' || type === 'mic') { /* used through their own controls */ }
-  else if (!eng.pgm) { eng.pgm = i.id; eng.onAir(i.id); } else if (!eng.pvw) eng.pvw = i.id;
+  else if (!eng.cur.pgm) { eng.cur.pgm = i.id; eng.onAir(i.id); } else if (!eng.cur.pvw) eng.cur.pvw = i.id;
   select(i.id); all(); save();
   return i;
 }
-/** True when viewers can see this input: live, in an overlay, or inside a live input. */
+/** True when this input can be seen: live in any mix, on a screen, in an overlay, or inside a live input. */
 const onAir = (id) => eng.airing.has(id);
 /** Would showing x inside i put i inside itself? */
 const loops = (x, i, seen = new Set()) => x === i || (!seen.has(x) && (seen.add(x), insideOf(eng.get(x), true).some((y) => loops(y, i, seen))));
 async function remove(i) {
   if (!eng.inputs.has(i.id)) return;
-  if (onAir(i.id)) return toast(`"${i.name}" is on air. Take it off air first, then close it.`);
+  if (onAir(i.id)) { const m = eng.mixes.find((x) => eng.shown(x.live).has(i.id)); return toast(`"${i.name}" is ${!m ? 'showing on a screen' : m === eng.main ? 'on air' : 'live in ' + m.name}. Take it off first, then close it.`); }
   if (eng.pair && (eng.shown([eng.pair.pic]).has(i.id) || eng.pair.snd === i.id)) return toast(`"${i.name}" is being recorded. Stop recording first, then close it.`);
-  const copy = structuredClone(saveInput(i)), at = [...eng.inputs.keys()].indexOf(i.id), pvw = eng.pvw === i.id, ov = eng.overlays.map((o) => o.id === i.id);
+  const copy = structuredClone(saveInput(i)), at = [...eng.inputs.keys()].indexOf(i.id), pvw = eng.mixes.filter((m) => m.pvw === i.id), ov = eng.mixes.flatMap((m) => m.overlays).filter((o) => o.id === i.id);
   if (i.run) eng.stopReplay(i);
   eng.detach(i); eng.inputs.delete(i.id);
-  if (eng.pvw === i.id) eng.pvw = null;
-  eng.overlays.forEach((o) => { if (o.id === i.id) { o.id = ''; o.on = false; } });
+  pvw.forEach((m) => { m.pvw = null; }); ov.forEach((o) => { o.id = ''; o.on = false; });
   if (sel === i.id) sel = null;
   all(); save();
   await closeInput(i); syncReplay();
@@ -153,22 +155,60 @@ async function remove(i) {
     const back = makeInput(copy.type, copy), list = [...eng.inputs.entries()];
     list.splice(at, 0, [back.id, back]);
     eng.inputs.clear(); for (const [k, v] of list) eng.inputs.set(k, v);
-    if (pvw && !eng.pvw) eng.pvw = back.id;
-    ov.forEach((was, n) => { if (was && !eng.overlays[n].id) eng.overlays[n].id = back.id; });
+    pvw.forEach((m) => { m.pvw ||= back.id; }); ov.forEach((o) => { o.id ||= back.id; });
     all(); save(); await connect(back);
   });
 }
 let sub = 'main'; // section open inside an input's settings
 function select(id, to = 'main') { sel = id; tab = 'input'; sub = to; panel(); $('panel').scrollTop = 0; }
 const layersOn = (i) => i.layers.filter((l) => l.on && eng.inputs.has(l.input)).length;
-/** Double-click: take an input live, or show the live one in Preview as well. */
-function pressed(id) {
-  if (id !== eng.pgm) eng.take(id); else if (!eng.trans) { eng.pvw = id; names_(); save(); }
-  all();
-}
 /** Runs a switch, or says why there is nothing to switch to. */
-function swap(go) { if (eng.pvw && eng.pvw === eng.pgm && !eng.trans) toast('Preview is showing the live input. Click another input to choose what goes live next.'); else go(); }
-function preview(id) { const i = eng.get(id); if (!i || eng.trans) return; if (id === eng.pgm) return; eng.pvw = id; all(); save(); }
+function swap(go) { const m = eng.cur; if (m.pvw && m.pvw === m.pgm && !m.trans) toast('Preview is showing the live input. Click another input to choose what goes live next.'); else go(); }
+/** Clicking an input only ever puts it in Preview, even when it is already live. */
+function preview(id, m = eng.cur) { if (!eng.get(id) || m.trans) return; m.pvw = id; names_(); tiles(); save(); }
+
+// ---------- mixes ----------
+const screens = (eng.screens = new Screens(eng, {
+  plugged: (d) => toast(`${d.name} was plugged in. Showing ${sourceName(screens.source(d.id))} on it.`, 'Turn off', () => screens.hide(d.id)),
+  changed: () => { mixBar(); tiles(); if (tab === 'out') panel(); if (screens.ready) save(); },
+}));
+const mixName = (id) => (eng.mixes.find((m) => m.id === id) || eng.main).name;
+const sourceName = (s) => (s === 'main' ? 'the main show' : eng.mixes.find((m) => m.id === s)?.name || eng.get(s)?.name || 'the main show');
+/** The feed a destination uses: its quality, taken from its mix. */
+const feedOf = (d) => (d.mix && eng.mixes.some((m) => m.id === d.mix) ? d.mix + ':' : '') + d.feed;
+/** Where a mix goes, in words. */
+function goesTo(m) {
+  const l = [...dests.filter((d) => (m === eng.main ? !feedOf(d).includes(':') : d.mix === m.id) && (d.on || active(d.id))).map((d) => d.name),
+    ...[...screens.open.keys()].filter((id) => screens.source(id) === m.id).map((id) => screens.list.find((d) => d.id === id)?.name || 'a screen'), ...(m.rec ? ['recording'] : [])];
+  return l.join(', ');
+}
+function useMix(m) { eng.cur = m; $('pgm').replaceChildren(m.canvas); $('ftb').classList.toggle('on', !!m.ftbTarget); $('tbar').value = 0; flip = false; all(); }
+function addMix(saved) {
+  const free = [2, 3, 4].map((n) => 'm' + n).find((id) => !eng.mixes.some((m) => m.id === id));
+  if (!saved && (!free || eng.mixes.length >= MAX_MIXES)) return;
+  const m = new Mix(eng, saved?.id || free, saved?.name || 'Mix ' + free.slice(1));
+  // A new mix starts as a copy of the main one, so nothing goes black when it is put on a screen.
+  Object.assign(m, saved ? { rec: !!saved.rec, pgm: eng.get(saved.pgm) ? saved.pgm : null, pvw: eng.get(saved.pvw) ? saved.pvw : null } : { pgm: eng.pgm, pvw: eng.pvw });
+  (saved?.overlays || []).forEach((id, n) => { if (eng.get(id)) m.overlays[n].id = id; });
+  eng.mixes.push(m); eng.mixes.sort((a, b) => (a === eng.main ? -1 : b === eng.main ? 1 : a.id < b.id ? -1 : 1));
+  if (!saved) { useMix(m); save(); }
+  return m;
+}
+function removeMix(m) {
+  if (eng.feedsOf(m).length) return toast(`${m.name} is being streamed or recorded. Stop that first.`);
+  if (screens.used.includes(m.id)) return toast(`${m.name} is showing on a screen. Choose something else for that screen first.`);
+  const back = dests.filter((d) => d.mix === m.id); back.forEach((d) => { delete d.mix; });
+  eng.mixes = eng.mixes.filter((x) => x !== m);
+  if (eng.cur === m) useMix(eng.main); else all();
+  save();
+  if (back.length) toast(`${back.map((d) => d.name).join(' and ')} will now send the main show.`);
+}
+function mixBar() {
+  const to = goesTo(eng.cur);
+  $('mixes').replaceChildren(...eng.mixes.map((m) => h('button', { 'aria-pressed': String(m === eng.cur), title: goesTo(m) ? 'Goes to ' + goesTo(m) : 'Not sent anywhere yet', onclick: () => useMix(m) }, m.name)),
+    ...(eng.mixes.length < MAX_MIXES ? [h('button', { class: 'quiet', title: 'Another live picture, switched separately, for a screen, a stream or a recording', onclick: () => { addMix(); tab = 'out'; panel(); } }, '+ Add mix')] : []),
+    ...(eng.mixes.length > 1 || to ? [h('span', { class: 'to' }, to ? `${eng.cur.name} goes to: ${to}` : `${eng.cur.name} is not sent anywhere yet. Choose where in Outputs.`)] : []));
+}
 
 const syncReplay = guard(async () => {
   const want = [...eng.inputs.values()].some((i) => i.type === 'replay');
@@ -362,23 +402,23 @@ function tiles() {
   refill($('tiles'), () => (list.length ? list.map((i, n) => {
     let cv = tileCv.get(i.id);
     if (!cv) { cv = h('canvas', { width: 240, height: 135 }); tileCv.set(i.id, cv); }
-    const live = i.id === eng.pgm || eng.overlays.some((o) => o.on && o.id === i.id);
-    return h('div', { class: 'tile' + (live ? ' g' : '') + (i.id === eng.pvw ? ' p' : ''), title: i.id === eng.pgm ? 'Double-click to show this live input in Preview' : 'Click for Preview, double-click to take live', ondblclick: (e) => { if (!e.target.closest('button')) pressed(i.id); }, onclick: () => preview(i.id) }, cv,
-      h('button', { class: 'x', title: 'Close this input', 'aria-label': 'Close ' + i.name, onclick: (e) => { e.stopPropagation(); remove(i); }, ondblclick: (e) => e.stopPropagation() }, '\u00d7'),
-      h('div', { class: 'nm' }, h('b', {}, String(n + 1)), h('span', { title: i.name }, i.name)),
+    const M = eng.cur, live = M.live.includes(i.id), other = eng.mixes.filter((m) => m !== M && m.live.includes(i.id));
+    return h('div', { class: 'tile' + (live ? ' g' : '') + (i.id === M.pvw ? ' p' : ''), title: 'Click to show in Preview. "Take live" puts it on air.', onclick: () => preview(i.id) }, cv,
+      h('button', { class: 'x', title: 'Close this input', 'aria-label': 'Close ' + i.name, onclick: (e) => { e.stopPropagation(); remove(i); } }, '\u00d7'),
+      h('div', { class: 'nm' }, h('b', {}, String(n + 1)), h('span', { title: i.name }, i.name), ...other.map((m) => h('em', { title: 'Live in ' + m.name }, m.name))),
       i.status ? h('div', { class: 'st' }, i.status) : null,
-      h('div', { class: 'acts' }, h('button', { onclick: (e) => { e.stopPropagation(); eng.take(i.id); all(); } }, 'Take live'),
+      h('div', { class: 'acts' }, h('button', { onclick: (e) => { e.stopPropagation(); M.take(i.id); all(); } }, 'Take live'),
         i.node ? h('button', { class: i.audio.mute ? 'on' : waiting(i) ? '' : 'primary', title: i.audio.mute ? 'Viewers cannot hear this input' : waiting(i) ? 'This video is not playing. Click to play it with sound.' : 'Viewers hear this input, even when its picture is not live', 'aria-pressed': String(!i.audio.mute && !waiting(i)), onclick: (e) => { e.stopPropagation(); setSound(i, i.audio.mute || waiting(i)); } }, i.audio.mute ? 'Sound off' : waiting(i) ? 'Play sound' : 'Sound on') : null,
         h('button', { onclick: (e) => { e.stopPropagation(); select(i.id); } }, 'Settings')));
   }) : [h('p', { class: 'empty' }, 'No inputs yet. Choose "Add input" to connect a camera, screen, video file, network stream or graphics.')]));
 }
 function overlays() {
   const opts = { '': 'Overlay: empty', ...Object.fromEntries([...eng.inputs.values()].filter((i) => i.type !== 'mic').map((i) => [i.id, i.name])) };
-  $('overlays').replaceChildren(...eng.overlays.map((o, n) => h('div', { class: 'ov' },
+  $('overlays').replaceChildren(...eng.cur.overlays.map((o, n) => h('div', { class: 'ov' },
     pick(opts, o.id, (v) => { o.id = v; if (!v) o.on = false; all(); save(); }),
     h('button', { class: o.on ? 'on' : '', disabled: !o.id, onclick: () => overlay(n) }, o.on ? `Hide ${n + 1}` : `Show ${n + 1}`))));
 }
-function overlay(n) { const o = eng.overlays[n]; if (!o?.id) return; o.on = !o.on; if (o.on) eng.onAir(o.id); eng.mix(); all(); }
+function overlay(n, m = eng.cur) { const o = m.overlays[n]; if (!o?.id) return; o.on = !o.on; if (o.on) eng.onAir(o.id); eng.mix(); all(); }
 
 const lvEls = new Map();
 function strips() {
@@ -397,16 +437,16 @@ function strips() {
 // ---------- output control ----------
 const active = (id) => { const s = sinks.get(id); return s && !['stopped', 'error'].includes(s.state); };
 const anyLive = () => dests.some((d) => active(d.id));
-const start = async (o) => {
-  const f = await eng.startFeed(o.feed);
+const start = async (d) => {
+  const o = { ...d, feed: feedOf(d) }, f = await eng.startFeed(o.feed);
   sinks.set(o.id, { state: 'connecting', bytes: 0 });
   try { await studio.call('startSink', { ...o, codec: f.spec.codec, hold: eng.set.hold }); } catch (e) { sinks.delete(o.id); release(o.feed); throw e; }
 };
 function release(feed) {
-  const used = [...dests, ...recs].some((d) => d.feed === feed && active(d.id));
+  const used = [...dests, ...recs].some((d) => feedOf(d) === feed && active(d.id));
   if (!used) eng.stopFeed(feed);
 }
-const recs = [{ id: 'rec', feed: 'main', kind: 'file', name: 'Live Studio' }];
+let recs = [{ id: 'rec', feed: 'main', kind: 'file', name: 'Live Studio' }];
 let recVert = false;
 const pair = { on: false, pic: '', snd: '*' }; // on: advanced recording; what to record: '' is the live output, '*' is everything viewers hear
 let pairLv = null;
@@ -442,8 +482,8 @@ const record = guard(async () => {
     const c = chosen(), own = !!c.pic || c.snd !== '*', src = [c.pic, c.snd].map(eng.get).filter(Boolean);
     if (c.snd !== '*' && !eng.get(c.snd).node) throw new Error(`"${eng.get(c.snd).name}" has no sound right now. Connect it, or choose another sound.`);
     const name = 'Live Studio' + (c.pic ? ' ' + eng.get(c.pic).name : '');
-    recs[0] = { id: 'rec', feed: own ? 'pair' : 'main', kind: 'file', name };
-    recs[1] = { id: 'rec-v', feed: own ? 'pair-v' : 'vertical', kind: 'file', name: name + ' vertical' };
+    recs = [{ id: 'rec', feed: own ? 'pair' : 'main', kind: 'file', name }, { id: 'rec-v', feed: own ? 'pair-v' : 'vertical', kind: 'file', name: name + ' vertical' },
+      ...eng.mixes.filter((m) => m.rec).map((m) => ({ id: 'rec-' + m.id, mix: m.id, feed: 'main', kind: 'file', name: 'Live Studio ' + m.name }))];
     if (own) {
       // A stopped video would record as a still picture without sound.
       for (const i of src) if (waiting(i)) { if (i.mediaEl.ended) i.mediaEl.currentTime = 0; await i.mediaEl.play().catch(() => {}); }
@@ -451,6 +491,7 @@ const record = guard(async () => {
     }
     try { await start(recs[0]); } catch (e) { eng.stopPair(); throw e; }
     if (recVert) await start(recs[1]);
+    for (const r of recs.slice(2)) await start(r);
   }
   all();
 });
@@ -460,7 +501,7 @@ studio.on('sink', (s) => {
   if (s.state === 'stopped' || s.state === 'error') {
     const o = [...dests, ...recs].find((d) => d.id === s.id);
     if (dests.includes(o)) usedBase += s.bytes;
-    if (o) release(o.feed);
+    if (o) release(feedOf(o));
     if (s.state === 'stopped' && s.file) toast('Recording saved: ' + s.file.split('\\').pop());
   }
   if (s.state === 'error') toast(s.msg);
@@ -476,13 +517,13 @@ studio.on('congested', (f) => {
 studio.on('net-error', (e) => { const i = eng.get(e.id); if (!i || i.p.listen) return; i.status = i.type === 'net' ? 'Cannot reach this stream, retrying. ' + e.msg.replace(/^(\[[^\]]*\]\s*)+/, '') : e.msg; tiles(); });
 studio.on('web-frame', (f) => webFrame(eng.get(f.id), f));
 studio.on('remote-cmd', (c) => {
-  ({ preview: () => preview(c.id), take: () => { eng.take(c.id); all(); }, cut: () => eng.cut(), auto: () => eng.auto(), ftb: toggleFtb,
-    overlay: () => overlay(+c.n), replay: () => replay(), clip: () => saveClip(CLIPS[c.s] ? +c.s : 30), record })[c.cmd]?.();
+  ({ preview: () => preview(c.id, eng.main), take: () => { eng.take(c.id); all(); }, cut: () => eng.cut(), auto: () => eng.auto(), ftb: () => toggleFtb(eng.main),
+    overlay: () => overlay(+c.n, eng.main), replay: () => replay(), clip: () => saveClip(CLIPS[c.s] ? +c.s : 30), record })[c.cmd]?.();
 });
-function toggleFtb() { eng.ftbTarget = eng.ftbTarget ? 0 : 1; $('ftb').classList.toggle('on', !!eng.ftbTarget); }
+function toggleFtb(m = eng.cur) { m.ftbTarget = m.ftbTarget ? 0 : 1; $('ftb').classList.toggle('on', !!eng.cur.ftbTarget); }
 
 // ---------- side panel ----------
-const TABS = { live: 'Go live', input: 'Settings', data: 'Quality', more: 'Tools' };
+const TABS = { live: 'Go live', input: 'Settings', out: 'Outputs', data: 'Quality', more: 'Tools' };
 function panel() {
   $('tabs').replaceChildren(...Object.entries(TABS).map(([k, t]) => h('button', { role: 'tab', 'aria-selected': String(k === tab), onclick: () => { tab = k; panel(); } }, t)));
   const y = $('panel').scrollTop;
@@ -501,7 +542,7 @@ const PANELS = {
         return h('div', { class: 'dest' },
           h('div', { class: 'top' }, h('input', { type: 'checkbox', checked: d.on, disabled: a, 'aria-label': 'Use ' + d.name, onchange() { d.on = this.checked; save(); } }), h('b', {}, d.name),
             anyLive() || a ? h('button', { onclick: guard(async () => { if (a) await studio.call('stopSink', d.id); else await start(d); panel(); }) }, a ? 'Stop' : 'Start') : h('button', { onclick: () => destDialog(d) }, 'Edit')),
-          h('div', { class: 's' + (s?.state === 'live' ? ' live' : s?.msg ? ' bad' : '') }, a || s?.msg ? `${stateText[s.state]}${s.msg ? ': ' + s.msg : ''}${untilText(s)}` : `${FEEDS[d.feed]}${PRESETS_NEED_KEY(d) ? (keys[d.id] ? ', key saved' : ', key needed') : ''}`));
+          h('div', { class: 's' + (s?.state === 'live' ? ' live' : s?.msg ? ' bad' : '') }, a || s?.msg ? `${stateText[s.state]}${s.msg ? ': ' + s.msg : ''}${untilText(s)}` : `${eng.mixes.length > 1 ? mixName(d.mix) + ', ' : ''}${FEEDS[d.feed]}${PRESETS_NEED_KEY(d) ? (keys[d.id] ? ', key saved' : ', key needed') : ''}`));
       }),
       h('h3', {}, 'Add a destination'),
       h('div', { class: 'row' }, Object.entries(PRESETS).map(([, p]) => h('button', { onclick: () => destDialog({ ...p, id: 'd' + Date.now().toString(36), on: true, fresh: true }) }, p.name))),
@@ -524,6 +565,34 @@ const PANELS = {
       help('After a great moment, press a length beside "Save clip" at the top. It saves a vertical 9:16 video with sound, even if you are not streaming or recording. Turn this off if the PC is struggling.'),
       h('button', { onclick: () => studio.call('openClips') }, 'Open clips folder'),
       h('h3', {}, 'Advanced recording'), ...pairChoices(),
+    ];
+  },
+  out() {
+    const shows = { ...Object.fromEntries(eng.mixes.map((m) => [m.id, m === eng.main ? 'Main show' : m.name])), ...Object.fromEntries([...eng.inputs.values()].filter((i) => i.type !== 'mic' && !isOverlayType(i)).map((i) => [i.id, 'Only: ' + i.name])) };
+    const others = screens.list.filter((d) => !d.here), rec = recording();
+    return [
+      h('h3', { style: 'margin-top:0' }, 'Screens (HDMI, DisplayPort)'),
+      ...others.map((d) => {
+        const on = screens.open.has(d.id);
+        return h('div', { class: 'dest' },
+          h('div', { class: 'top' }, h('b', {}, d.name), h('button', { class: on ? 'on' : '', onclick: guard(async () => { if (on) await screens.hide(d.id); else await screens.show(d.id); }) }, on ? 'Turn off' : 'Show full screen')),
+          h('div', { class: 's' + (on ? ' live' : '') }, `${on ? 'Showing ' + sourceName(screens.source(d.id)) : 'Off'}, ${d.w} x ${d.h}${d.hz ? ' at ' + d.hz + ' Hz' : ''}`),
+          field('Shows', pick(shows, screens.source(d.id), (v) => screens.setSource(d.id, v))));
+      }),
+      others.length ? null : help('No second screen found. Plug in a projector, TV or LED wall and it appears here.'),
+      check('Show my output when a screen is plugged in', screens.auto, (v) => { screens.auto = v; save(); }),
+      help('The output fills the whole screen, with no buttons or mouse pointer. Live Studio never covers the screen you are working on.'),
+      h('button', { onclick: guard(async () => { toast('Asking Windows to extend to the other screen.'); await studio.call('extendDesktop'); toast('Windows is now extended to the other screen.'); }) }, 'Extend Windows to the other screen'),
+      help('Use this if the screen copies your desktop, or does not appear above. For sound through HDMI, tick "Hear it on this PC" and choose that screen.'),
+      h('h3', {}, 'Mixes'),
+      help('Each mix is switched on its own, with its own Preview, live picture and overlays. Pick one above the monitors, then switch as usual. Every mix has the same sound.'),
+      ...eng.mixes.slice(1).map((m) => {
+        const c = check('Record this mix too when I press Record', m.rec, (v) => { m.rec = v; save(); mixBar(); }); c.querySelector('input').disabled = rec;
+        return h('div', { class: 'dest' }, h('div', { class: 'top' }, h('b', {}, m.name), h('button', { onclick: () => removeMix(m) }, 'Remove')),
+          field('Name', typed('text', m.name, (v) => { m.name = v.trim() || 'Mix ' + m.id.slice(1); mixBar(); names_(); save(); })), c, h('div', { class: 's' }, goesTo(m) ? 'Goes to: ' + goesTo(m) : 'Not sent anywhere yet.'));
+      }),
+      eng.mixes.length < MAX_MIXES ? h('button', { onclick: () => addMix() }, 'Add a mix') : help('This is the most mixes there can be.'),
+      help('To stream a mix, open Go live, edit or add a destination, and choose the mix under Picture. Each extra mix makes the PC work harder and uses more upload if you stream it.'),
     ];
   },
   input() {
@@ -659,11 +728,13 @@ const PANELS = {
     ];
   },
 };
+const mixIn = (d) => (eng.mixes.some((m) => m.id === d.mix) ? d.mix : 'main');
 function destDialog(d) {
   const x = { ...d }; let key = '';
   dialog(d.fresh ? 'Add ' + d.name : 'Edit ' + d.name,
     field('Name', typed('text', x.name, (v) => (x.name = v))), field('Address', typed('text', x.url, (v) => (x.url = v.trim()))),
     x.kind === 'rtmp' ? field('Stream key', typed('password', '', (v) => (key = v.trim()), { placeholder: keys[d.id] ? 'Saved. Type to replace' : 'Paste from the platform', autocomplete: 'off' })) : null,
+    eng.mixes.length > 1 ? field('Picture', pick(Object.fromEntries(eng.mixes.map((m) => [m.id, m.name])), mixIn(x), (v) => { if (v === 'main') delete x.mix; else x.mix = v; })) : null,
     field('Send', pick(FEEDS, x.feed, (v) => (x.feed = v))),
     help(x.kind === 'rtmp' ? 'Your key is encrypted by Windows and stays on this PC. Facebook and Twitch need the 1080p H.264 stream.' : 'SRT works with HEVC and H.264.'),
     h('div', { class: 'end' }, d.fresh ? null : h('button', { onclick: guard(async () => { dests = dests.filter((y) => y.id !== d.id); await studio.call('setKey', { id: d.id, key: '' }); keys = await studio.call('keyInfo'); close(); save(); panel(); }) }, 'Remove'), h('button', { onclick: close }, 'Cancel'),
@@ -715,7 +786,7 @@ async function header() {
 }
 setInterval(() => header().catch(() => {}), 500);
 
-timeline($('pvw-tl'), () => eng.get(eng.pvw)); timeline($('pgm-tl'), () => eng.get(eng.pgm), true);
+timeline($('pvw-tl'), () => eng.get(eng.cur.pvw)); timeline($('pgm-tl'), () => eng.get(eng.cur.pgm), true);
 setInterval(() => { for (const [b, show] of lines) if (b.isConnected) show(); else lines.delete(b); }, 100);
 let thumbN = 0;
 function paint() {
@@ -737,17 +808,28 @@ setInterval(() => {
 }, 50);
 
 // ---------- wiring ----------
-function names_() { $('pgm-name').textContent = eng.get(eng.pgm)?.name || ''; $('pvw-name').textContent = (eng.get(eng.pvw)?.name || '') + (eng.pvw && eng.pvw === eng.pgm ? ' (also live)' : ''); }
-function all() { names_(); tiles(); overlays(); strips(); panel(); }
-eng.addEventListener('change', () => { names_(); tiles(); if (!eng.trans && document.activeElement !== $('tbar')) $('tbar').value = 0; save(); });
-eng.addEventListener('failure', (e) => toast(`Problem with ${e.detail.where}: ${e.detail.msg}`));
-$('pgm').append(eng.canvas); $('pvw').append(eng.pcanvas);
+function names_() {
+  const m = eng.cur, many = eng.mixes.length > 1;
+  $('pvw-title').textContent = 'Preview' + (many ? ': ' + m.name : ''); $('pgm-title').textContent = many ? 'Live: ' + m.name : 'Live output';
+  $('pgm-name').textContent = eng.get(m.pgm)?.name || ''; $('pvw-name').textContent = (eng.get(m.pvw)?.name || '') + (m.pvw && m.pvw === m.pgm ? ' (also live)' : '');
+}
+function all() { names_(); mixBar(); tiles(); overlays(); strips(); panel(); }
+eng.addEventListener('change', () => { names_(); tiles(); if (!eng.cur.trans && document.activeElement !== $('tbar')) $('tbar').value = 0; save(); });
+eng.addEventListener('failure', (e) => {
+  const { where, msg } = e.detail;
+  if (!/initialization/i.test(msg) || !eng.feeds.has(where)) return toast(`Problem with ${where}: ${msg}`);
+  // Graphics cards allow a fixed number of encoders, shared by every program on the PC.
+  const hit = [...dests, ...recs].filter((d) => feedOf(d) === where && active(d.id));
+  eng.stopFeed(where); hit.forEach((d) => studio.call('stopSink', d.id));
+  toast(`${where === 'clip' ? 'Save clip' : hit.map((d) => d.name).join(' and ') || 'Replay'} could not start, because the graphics card has no free video encoder. Close other programs that record, stream or export video, then try again.`);
+});
+$('pgm').append(eng.main.canvas); $('pvw').append(eng.pcanvas);
 $('ttype').append(...Object.entries(TRANSITIONS).map(([v, t]) => h('option', { value: v }, t)));
 $('ttype').onchange = (e) => { eng.set.transType = e.target.value; save(); };
 $('tdur').onchange = (e) => { eng.set.transMs = +e.target.value; save(); };
-$('cut').onclick = () => swap(() => eng.cut()); $('auto').onclick = () => swap(() => eng.auto()); $('ftb').onclick = toggleFtb; $('replay').onclick = () => replay();
+$('cut').onclick = () => swap(() => eng.cur.cut()); $('auto').onclick = () => swap(() => eng.cur.auto()); $('ftb').onclick = () => toggleFtb(); $('replay').onclick = () => replay();
 let flip = false; // the fader works in both directions, like a real one
-$('tbar').oninput = (e) => { const v = e.target.value / 1000; eng.tbar(flip ? 1 - v : v); if (!eng.trans && (v === 1 || v === 0)) flip = v === 1; };
+$('tbar').oninput = (e) => { const v = e.target.value / 1000; eng.cur.tbar(flip ? 1 - v : v); if (!eng.cur.trans && (v === 1 || v === 0)) flip = v === 1; };
 $('clips').append(...Object.entries(CLIPS).map(([s, t]) => h('button', { title: `Save the last ${t} as a vertical video${s === '30' ? ' (C)' : ''}`, onclick: () => saveClip(+s) }, t)));
 $('live').onclick = goLive; $('rec').onclick = record; $('add').onclick = addDialog;
 // ---------- listening on this PC ----------
@@ -773,7 +855,7 @@ document.addEventListener('keydown', (e) => {
   const list = [...eng.inputs.values()];
   if (/^[1-9]$/.test(e.key)) { if (list[e.key - 1]) preview(list[e.key - 1].id); }
   else if (/^F[1-4]$/.test(e.key)) overlay(+e.key[1] - 1);
-  else if (e.key === ' ') swap(() => eng.cut()); else if (e.key === 'Enter') { if (e.target.tagName === 'BUTTON') return; swap(() => eng.auto()); } else if (e.key.toLowerCase() === 'f') toggleFtb(); else if (e.key.toLowerCase() === 'r') replay(); else if (e.key.toLowerCase() === 'c') saveClip(30); else return;
+  else if (e.key === ' ') swap(() => eng.cur.cut()); else if (e.key === 'Enter') { if (e.target.tagName === 'BUTTON') return; swap(() => eng.cur.auto()); } else if (e.key.toLowerCase() === 'f') toggleFtb(); else if (e.key.toLowerCase() === 'r') replay(); else if (e.key.toLowerCase() === 'c') saveClip(30); else return;
   e.preventDefault();
 });
 navigator.mediaDevices.addEventListener('devicechange', () => { for (const i of eng.inputs.values()) if (['camera', 'mic'].includes(i.type) && i.status) connect(i); });
@@ -787,14 +869,16 @@ navigator.mediaDevices.addEventListener('devicechange', () => { for (const i of 
     for (const x of s.inputs || []) if (TYPES[x.type]) { const i = makeInput(x.type, x); eng.inputs.set(i.id, i); }
     eng.pgm = eng.get(s.pgm) ? s.pgm : null; eng.pvw = eng.get(s.pvw) ? s.pvw : null;
     (s.overlays || []).forEach((id, n) => { if (eng.get(id)) eng.overlays[n].id = id; });
+    (s.mixes || []).filter((m) => /^m[2-4]$/.test(m.id)).forEach(addMix);
     all();
     await Promise.all([...eng.inputs.values()].map(connect));
-    if (eng.pgm) eng.onAir(eng.pgm);
+    for (const m of eng.mixes) if (m.pgm) eng.onAir(m.pgm);
   } else {
     await add('timer', {}, 'Starting soon'); await add('test', {}, 'Test pattern'); await add('title', { line1: 'Your name', line2: 'Role or topic' }, 'Name title');
     tab = 'live';
   }
   $('ttype').value = eng.set.transType; $('tdur').value = eng.set.transMs;
+  await screens.start(s?.screens).catch((e) => toast(clean(e)));
   all(); paint(); listenTo(); syncClips();
-  window.app = { eng, add, connect, remove, start, goLive, record, replay, saveClip, overlay, sinks, select, director, plan, dests: () => dests, setDests: (d) => { dests = d; panel(); }, setTab: (t) => { tab = t; panel(); }, CODECS };
+  window.app = { eng, screens, addMix, removeMix, useMix, feedOf, add, connect, remove, start, goLive, record, replay, saveClip, overlay, sinks, select, director, plan, dests: () => dests, setDests: (d) => { dests = d; panel(); }, setTab: (t) => { tab = t; panel(); }, CODECS };
 })();

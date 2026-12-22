@@ -27,7 +27,8 @@ export class Follower {
     };
     if (e.pair?.pic) add(e.pair.pic, true);
     if (e.trans) { add(e.trans.from, true); add(e.trans.to, true); } else add(e.pgm, true);
-    add(e.pvw, false);
+    for (const m of e.mixes) if (m !== e.main && e.feeds.has(m.id + ':vertical')) { add(m.pgm, true); if (m.trans) add(m.trans.from, true); }
+    add(e.cur.pvw, false);
     return out;
   }
   /** Width of the vertical frame as a part of this picture's width, and where the frame rests when nobody is found. */
@@ -43,7 +44,7 @@ export class Follower {
     const on = this.eng.set.follow && !this.error, list = on ? this.targets() : new Map();
     for (const i of this.eng.inputs.values()) if ((i.cam !== undefined || i.scout) && !list.has(i)) { delete i.cam; delete i.fol; delete i.fview; this.unscout(i); }
     if (!on) return;
-    const wanted = this.watching || ['clip', 'vertical', 'pair-v'].some((n) => this.eng.feeds.has(n));
+    const wanted = this.watching || [...this.eng.feeds.values()].some((f) => f.spec.h > f.spec.w);
     for (const [i, live] of list) {
       const v = i.el;
       // Files can be read ahead, so the frame is already in place when a cut inside the video arrives.
