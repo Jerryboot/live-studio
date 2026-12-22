@@ -27,6 +27,7 @@ Windows may say "Windows protected your PC", because this test version is not si
 - **Settings** on an input: green screen, colour grading with LUTs, and up to 15 layers.
 - **Sound on / Sound off** on each input. A blue button means viewers hear it.
 - **Save clip**, at the top. Saves the last 15, 30 or 60 seconds, or 2 minutes, as a vertical video with sound. If the PC struggles, turn it off in the Go live tab under Clips.
+- **Follow the person**, in the Go live tab under Vertical picture. Keeps the person's face in the vertical frame. Click a face to choose who to follow, or untick it to keep the frame fixed. The face finder is part of Windows, so pictures never leave your PC.
 - **Internet drops**: unplug the internet for a minute during a private or unlisted test stream, then plug it back in. Live Studio should reconnect by itself. The time limit is in the Go live tab.
 - **Record one input with one sound**, in the Go live tab under Advanced recording. Tick the box, then choose a picture and a sound, and they are saved together in one file.
 - **Vertical 9:16 copy**, in the Go live tab under Recording. Video is centred and titles are refitted.
