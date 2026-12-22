@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; worker-src 'self' blob:; connect-src 'self' http://127.0.0.1:*; img-src 'self' data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'">
+<title>Live Studio</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <strong class="brand">Live Studio</strong>
+  <button id="live" class="big">Go live</button>
+  <button id="rec" class="big">Record</button>
+  <span id="clock" class="num"></span>
+  <span class="grow"></span>
+  <span class="stat">Sending <b id="s-rate" class="num">0.0 Mbps</b></span>
+  <span class="stat">Uses <b id="s-hour" class="num">0.0 GB/hour</b></span>
+  <span class="stat">Used <b id="s-used" class="num">0.00 GB</b></span>
+  <span class="stat" id="s-health">Ready</span>
+</header>
+
+<main>
+  <section class="stage">
+    <figure class="mon pvw"><figcaption><span>Preview</span><b id="pvw-name"></b></figcaption><div id="pvw"></div></figure>
+    <div class="switcher">
+      <button id="cut" title="Space">Cut</button>
+      <button id="auto" title="Enter">Transition</button>
+      <select id="ttype" aria-label="Transition style"></select>
+      <select id="tdur" aria-label="Transition length"><option value="250">0.25 s</option><option value="500">0.5 s</option><option value="1000">1 s</option><option value="2000">2 s</option></select>
+      <input id="tbar" type="range" min="0" max="1000" value="0" aria-label="Manual fader">
+      <button id="ftb" title="F">Fade to black</button>
+      <button id="replay" title="R">Replay 8 s</button>
+    </div>
+    <figure class="mon pgm"><figcaption><span>Live output</span><b id="pgm-name"></b></figcaption><div id="pgm"></div></figure>
+  </section>
+
+  <section class="overlays" id="overlays" aria-label="Overlays"></section>
+
+  <section class="lower">
+    <div class="inputs">
+      <div class="bar"><h2>Inputs</h2><button id="add" class="primary">Add input</button></div>
+      <div id="tiles"></div>
+    </div>
+    <div class="mixer">
+      <div class="bar"><h2>Sound</h2><label class="check"><input type="checkbox" id="monitor"> Hear it on this PC</label></div>
+      <div id="listen"></div>
+      <div id="strips"></div>
+    </div>
+  </section>
+</main>
+
+<aside>
+  <nav id="tabs" role="tablist"></nav>
+  <div id="panel"></div>
+</aside>
+
+<div id="toast" role="status"></div>
+<dialog id="dlg"></dialog>
+<script type="module" src="ui.js"></script>
+</body>
+</html>

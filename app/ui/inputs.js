@@ -1,0 +1,381 @@
+// Inputs: everything that can appear on screen or be heard, and how it is drawn.
+import { drawThird, upgradeTitle } from './lowerthirds.js';
+import { GRADE, isGraded, process } from './grade.js';
+
+export const TYPES = {
+  camera: { label: 'Camera / capture card', live: true },
+  screen: { label: 'Screen or window', live: true },
+  media: { label: 'Video, audio or picture file' },
+  net: { label: 'Network stream (RTSP, SRT, RTMP, HLS)', live: true },
+  ndi: { label: 'NDI source', live: true },
+  web: { label: 'Web page', live: true },
+  mic: { label: 'Microphone / audio device', live: true },
+  title: { label: 'Lower third / title' },
+  ticker: { label: 'News ticker' },
+  score: { label: 'Scoreboard' },
+  timer: { label: 'Clock / countdown' },
+  scene: { label: 'Scene (several inputs together)' },
+  color: { label: 'Colour background' },
+  test: { label: 'Test pattern' },
+  replay: { label: 'Instant replay' },
+};
+
+export const DEFAULTS = {
+  title: { line1: 'Your name', line2: 'Role or topic', style: 'bar', pos: 'left' },
+  ticker: { text: 'Welcome to the live stream   •   Edit this text in Settings', speed: 120, accent: '#e5484d' },
+  score: { home: 'HOME', away: 'AWAY', a: 0, b: 0, info: '1st half', homeColor: '#2f6fed', awayColor: '#e5484d' },
+  timer: { mode: 'countdown', minutes: 5, label: 'Starting soon', bg: true, end: 0 },
+  scene: { layout: 'pip-br', slots: ['', '', '', ''], gap: 1.5, bg: '#101216' },
+  color: { c1: '#14304f', c2: '#0b1220' },
+  test: {},
+  camera: { label: '', res: '2160', fps: 30 },
+  mic: { label: '', clean: true },
+  media: { loop: true },
+  net: { url: '', listen: false },
+  ndi: { source: '', low: false },
+  web: { url: 'https://', w: 1920, h: 1080 },
+  screen: { source: '', sys: false },
+  replay: {},
+};
+
+export const LAYOUTS = {
+  'pip-br': { label: 'Small picture, bottom right', r: [[0, 0, 100, 100], [70, 68, 27, 27]] },
+  'pip-tr': { label: 'Small picture, top right', r: [[0, 0, 100, 100], [70, 5, 27, 27]] },
+  'pip-bl': { label: 'Small picture, bottom left', r: [[0, 0, 100, 100], [3, 68, 27, 27]] },
+  side: { label: 'Side by side', r: [[0, 0, 50, 100], [50, 0, 50, 100]] },
+  'side-7030': { label: 'Large left, small right', r: [[0, 0, 70, 100], [70, 0, 30, 100]] },
+  stack3: { label: 'One large, two small', r: [[0, 0, 66.67, 100], [66.67, 0, 33.33, 50], [66.67, 50, 33.33, 50]] },
+  three: { label: 'Three columns', r: [[0, 0, 33.33, 100], [33.33, 0, 33.34, 100], [66.67, 0, 33.33, 100]] },
+  quad: { label: 'Four squares', r: [[0, 0, 50, 50], [50, 0, 50, 50], [0, 50, 50, 50], [50, 50, 50, 50]] },
+};
+
+const FONT = '"Segoe UI Variable Display","Segoe UI",sans-serif';
+
+// ---------- layers: other inputs shown on top of this one ----------
+export const LAYERS = 15;
+export const LAYER_POS = { full: 'Full screen', br: 'Bottom right', bl: 'Bottom left', tr: 'Top right', tl: 'Top left', center: 'Centre', custom: 'Custom' };
+/** Top-left corner of a layer, in percent of the frame. */
+export function layerXY(l) {
+  const far = 96 - l.size;
+  return { full: [0, 0], tl: [4, 4], tr: [far, 4], bl: [4, far], br: [far, far], center: [50 - l.size / 2, 50 - l.size / 2] }[l.pos] || [l.x, l.y];
+}
+/** Inputs that show inside this one. With all=true, also layers that are switched off. */
+export const insideOf = (i, all) => [...(i?.type === 'scene' ? i.p.slots : []), ...(i?.layers || []).filter((l) => all || l.on).map((l) => l.input)].filter(Boolean);
+const changed = new WeakMap(); // layer -> moment it was switched, for a short fade
+export function switchLayer(l, on = !l.on) { l.on = on; changed.set(l, performance.now()); }
+function drawLayers(c, i, W, H, get, now, depth, prog) {
+  for (const l of i.layers) {
+    if (!l.input) continue;
+    const t = Math.min(1, (performance.now() - (changed.get(l) ?? -1e9)) / 250), a = l.on ? t : 1 - t;
+    if (a <= 0) continue;
+    const child = get(l.input), [x, y] = layerXY(l), s = l.size / 100;
+    if (!child) continue;
+    c.save();
+    c.globalAlpha *= a * prog * l.opacity / 100;
+    c.translate(x / 100 * W, y / 100 * H); c.scale(s, s);
+    c.beginPath(); c.rect(0, 0, W, H); c.clip();
+    drawInput(c, child, W, H, get, now, depth + 1);
+    c.restore();
+  }
+}
+
+// ---------- input object ----------
+let nextNo = 1;
+export function makeInput(type, saved = {}) {
+  const id = saved.id || 'i' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const p = { ...structuredClone(DEFAULTS[type]), ...(saved.p || {}) };
+  if (type === 'title') upgradeTitle(p);
+  return {
+    id, type, no: nextNo++, status: '',
+    name: saved.name || TYPES[type].label.split(' (')[0],
+    p,
+    look: { bright: 100, contrast: 100, sat: 100, zoom: 100, x: 0, y: 0, fit: 'contain', flip: false, ...(saved.look || {}) },
+    key: { on: false, color: '#00b140', sim: 0.12, smooth: 0.08, spill: 0.6, ...(saved.key || {}) },
+    grade: { ...GRADE, ...(saved.grade || {}) },
+    audio: { vol: 100, mute: type === 'screen', delay: 0, ...(saved.audio || {}) },
+    auto: { on: false, mic: '', ...(saved.auto || {}) },
+    layers: Array.from({ length: LAYERS }, (_, n) => ({ on: false, input: '', pos: '', x: 0, y: 0, size: 100, opacity: 100, ...(saved.layers?.[n] || {}) })),
+    el: null, stream: null,
+  };
+}
+export const saveInput = (i) => ({ id: i.id, type: i.type, name: i.name, p: i.p, look: i.look, key: i.key, grade: i.grade, audio: i.audio, auto: i.auto, layers: i.layers });
+
+const el = (tag, props) => Object.assign(document.createElement(tag), props);
+
+/** Connects an input to its hardware, file or address. Throws a readable error. */
+export async function openInput(i, onChange, ac) {
+  await closeInput(i);
+  i.closed = false;
+  const { studio } = window;
+  const playStream = async (stream) => {
+    i.stream = stream;
+    if (stream.getVideoTracks().length) {
+      i.el = el('video', { srcObject: new MediaStream(stream.getVideoTracks()), muted: true, playsInline: true });
+      await i.el.play();
+    }
+    for (const t of stream.getTracks()) t.onended = () => { i.status = 'Disconnected'; onChange(i); };
+    i.status = '';
+  };
+  if (i.type === 'camera' || i.type === 'mic') {
+    const kind = i.type === 'camera' ? 'videoinput' : 'audioinput';
+    const dev = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === kind);
+    const hit = dev.find((d) => d.label === i.p.label) || (i.p.label ? null : dev[0]);
+    if (!hit) throw new Error(i.p.label ? `"${i.p.label}" is not connected` : `No ${i.type === 'camera' ? 'camera or capture card' : 'microphone'} found on this PC`);
+    const h = +i.p.res;
+    await playStream(await navigator.mediaDevices.getUserMedia(i.type === 'camera'
+      ? { video: { deviceId: { exact: hit.deviceId }, width: { ideal: Math.round(h * 16 / 9) }, height: { ideal: h }, frameRate: { ideal: +i.p.fps } } }
+      : { audio: { deviceId: { exact: hit.deviceId }, echoCancellation: false, noiseSuppression: !!i.p.clean, autoGainControl: false } }));
+  } else if (i.type === 'screen') {
+    const list = await studio.call('sources');
+    const s = list.find((x) => x.id === i.p.source) || list.find((x) => x.name === i.p.sourceName);
+    if (!s) throw new Error('That window is no longer open');
+    const mandatory = { chromeMediaSource: 'desktop', chromeMediaSourceId: s.id };
+    await playStream(await navigator.mediaDevices.getUserMedia({
+      audio: i.p.sys ? { mandatory: { chromeMediaSource: 'desktop' } } : false,
+      video: { mandatory: { ...mandatory, maxWidth: 3840, maxHeight: 2160, maxFrameRate: 60 } } }));
+  } else if (i.type === 'media') {
+    const m = await studio.call('openMedia', { id: i.id, file: i.p.file });
+    if (m.type === 'image') {
+      i.el = el('img', { src: m.url });
+      await i.el.decode().catch(() => { throw new Error('This picture could not be opened'); });
+    } else {
+      const v = el(m.type === 'audio' ? 'audio' : 'video', { src: m.url, loop: i.p.loop, preload: 'auto', playsInline: true });
+      await new Promise((ok, no) => { v.onloadeddata = ok; v.onerror = () => no(new Error('This file format is not supported. Convert it to MP4 (H.264, HEVC or AV1).')); });
+      i.mediaEl = v;
+      if (m.type === 'video') i.el = v;
+      v.onended = v.onplay = v.onpause = () => onChange(i);
+    }
+  } else if (i.type === 'net') {
+    const url = await studio.call('openNet', { id: i.id, url: i.p.url, listen: i.p.listen });
+    i.status = i.p.listen ? 'Waiting for a sender' : 'Connecting';
+    const v = el('video', { playsInline: true });
+    i.el = i.mediaEl = v;
+    let n = 0;
+    const connect = () => {
+      if (i.closed || i.el !== v) return;
+      i.abort?.abort(); i.abort = new AbortController();
+      const run = i.abort;
+      pump(v, url + '?' + n++, run.signal).catch(() => {}).then(() => { if (i.abort === run) again(); });
+    };
+    const again = () => { if (i.closed) return; i.status = i.p.listen ? 'Waiting for a sender' : 'Reconnecting'; onChange(i); clearTimeout(i.rt); i.rt = setTimeout(connect, 1000); };
+    v.onplaying = () => { i.status = ''; onChange(i); };
+    // Stay close to live: gently speed up when a buffer builds.
+    i.liveTimer = setInterval(() => {
+      if (!v.buffered.length) return;
+      const lag = v.buffered.end(v.buffered.length - 1) - v.currentTime;
+      if (lag > 2.5 || v.currentTime < v.buffered.start(v.buffered.length - 1)) v.currentTime = v.buffered.end(v.buffered.length - 1) - 0.4;
+      else v.playbackRate = lag > 0.8 ? 1.08 : 1;
+    }, 500);
+    connect();
+  } else if (i.type === 'ndi') {
+    await openNdi(i, onChange, ac);
+  } else if (i.type === 'web') {
+    i.el = document.createElement('canvas');
+    i.el.width = i.p.w; i.el.height = i.p.h;
+    await studio.call('openWeb', { id: i.id, url: i.p.url, w: +i.p.w, h: +i.p.h });
+  } else if (i.type === 'timer' && !i.p.end) {
+    i.p.end = Date.now() + i.p.minutes * 6e4;
+  }
+  onChange(i);
+}
+
+async function openNdi(i, onChange, ac) {
+  if (!i.p.source) throw new Error('Choose an NDI source in Settings');
+  const url = await window.studio.call('openNdi', { id: i.id, source: i.p.source, low: i.p.low });
+  const say = (s) => { if (i.status !== s) { i.status = s; onChange(i); } };
+  const w = (i.worker = new Worker('ndi-worker.js'));
+  const out = (i.audioOut = ac.createGain());
+  let next = 0, last = 0;
+  i.status = 'Waiting for ' + i.p.source;
+  w.onmessage = ({ data: d }) => {
+    if (i.worker !== w) { d.frame?.close(); return; }
+    if (d.frame) {
+      w.postMessage('ok');
+      last = performance.now();
+      // Sound passes through a 50 ms cushion, so the picture waits about as long to stay in step.
+      setTimeout(() => {
+        if (i.worker !== w) { d.frame.close(); return; }
+        if (i.el) i.el.close();
+        i.el = d.frame; i.fps = d.fps; say('');
+      }, 65);
+    } else if (d.pcm) {
+      last = performance.now();
+      const b = ac.createBuffer(d.channels, d.samples, d.rate);
+      for (let c = 0; c < d.channels; c++) b.copyToChannel(new Float32Array(d.pcm, c * d.samples * 4, d.samples), c);
+      const s = ac.createBufferSource(); s.buffer = b; s.connect(out);
+      // Play blocks back to back with a small cushion; start again if it runs dry or drifts.
+      const now = ac.currentTime;
+      if (next < now + 0.005 || next > now + 0.25) { next = now + 0.05; i.gaps = (i.gaps || 0) + 1; }
+      s.start(next); next += d.samples / d.rate;
+    } else if (d.idle && performance.now() - last > 2000) {
+      if (i.el) { i.el.close(); i.el = null; }
+      say('Waiting for ' + i.p.source);
+    } else if (d.closed) {
+      say('NDI connection closed, reconnecting');
+      i.rt = setTimeout(() => { if (i.worker === w) i.reopen?.(); }, 2000);
+    }
+  };
+  w.postMessage(url);
+}
+
+/** Feeds a live fragmented MP4 into a video element, so it can always jump to "now". */
+async function pump(v, url, signal) {
+  const ms = new MediaSource();
+  v.src = URL.createObjectURL(ms);
+  await new Promise((r) => ms.addEventListener('sourceopen', r, { once: true }));
+  URL.revokeObjectURL(v.src);
+  const rd = (await fetch(url, { signal })).body.getReader();
+  const idle = (sb) => new Promise((ok, no) => { sb.onupdateend = ok; sb.onerror = () => no(new Error('append')); });
+  const find = (b, s) => { outer: for (let p = 0; p <= b.length - s.length; p++) { for (let k = 0; k < s.length; k++) if (b[p + k] !== s.charCodeAt(k)) continue outer; return p; } return -1; };
+  let head = new Uint8Array(0), sb = null;
+  for (;;) {
+    const { value, done } = await rd.read();
+    if (done) return;
+    let data = value;
+    if (!sb) {
+      const j = new Uint8Array(head.length + value.length); j.set(head); j.set(value, head.length); head = j;
+      if (find(head, 'moof') < 0) continue;
+      const codecs = [], at = find(head, 'avcC');
+      if (at >= 0) codecs.push('avc1.' + [...head.subarray(at + 5, at + 8)].map((x) => x.toString(16).padStart(2, '0')).join(''));
+      if (find(head, 'mp4a') >= 0) codecs.push('mp4a.40.2');
+      sb = ms.addSourceBuffer(`video/mp4; codecs="${codecs.join(',')}"`);
+      data = head;
+      v.play().catch(() => {});
+    }
+    sb.appendBuffer(data); await idle(sb);
+    if (sb.buffered.length && v.currentTime - sb.buffered.start(0) > 15) { sb.remove(0, v.currentTime - 5); await idle(sb); }
+  }
+}
+
+export async function closeInput(i) {
+  i.closed = true;
+  clearTimeout(i.rt); clearInterval(i.liveTimer); i.abort?.abort(); i.abort = null;
+  i.stream?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+  if (i.worker) { i.worker.terminate(); i.worker = null; i.el?.close(); }
+  i.audioOut = null;
+  const m = i.mediaEl;
+  if (m) { m.onended = m.onerror = m.onplaying = m.onplay = m.onpause = null; m.pause(); m.removeAttribute('src'); m.load(); }
+  i.stream = i.el = i.mediaEl = null;
+  if (['media', 'net', 'web', 'ndi'].includes(i.type)) await window.studio.call('closeInput', i.id);
+}
+
+export function webFrame(i, f) {
+  if (!i?.el) return;
+  if (i.el.width !== f.w || i.el.height !== f.h) { i.el.width = f.w; i.el.height = f.h; }
+  const vf = new VideoFrame(f.data, { format: 'BGRA', codedWidth: f.w, codedHeight: f.h, timestamp: 0 });
+  const c = i.el.getContext('2d');
+  c.clearRect(0, 0, f.w, f.h);
+  c.drawImage(vf, 0, 0);
+  vf.close();
+}
+
+// ---------- drawing ----------
+function dims(i) {
+  const e = i.el;
+  if (!e) return null;
+  if (e.tagName === 'VIDEO') return e.readyState >= 2 && e.videoWidth ? [e.videoWidth, e.videoHeight] : null;
+  if (e.tagName === 'IMG') return e.naturalWidth ? [e.naturalWidth, e.naturalHeight] : null;
+  if (e instanceof VideoFrame) return e.format !== null || e.codedWidth ? [e.displayWidth, e.displayHeight] : null;
+  return e.width ? [e.width, e.height] : null;
+}
+
+function text(c, s, x, y, max) { c.fillText(s, x, y, max); }
+function round(c, x, y, w, h, r) { c.beginPath(); c.roundRect(x, y, w, h, r); c.fill(); }
+
+const GFX = {
+  // Drawn in a 1920x1080 space, scaled to the real output so text stays sharp in 4K.
+  title(c, p, _now, prog) { drawThird(c, p, prog); },
+  ticker(c, p, now) {
+    c.fillStyle = 'rgba(10,12,16,.92)'; c.fillRect(0, 1000, 1920, 80);
+    c.fillStyle = p.accent; c.fillRect(0, 994, 1920, 6);
+    c.font = `600 42px ${FONT}`; c.fillStyle = '#fff';
+    const s = p.text + '        ', w = Math.max(50, c.measureText(s).width);
+    for (let x = -((now / 1000 * p.speed) % w); x < 1920; x += w) text(c, s, x, 1055);
+  },
+  score(c, p) {
+    const y = 50;
+    c.fillStyle = 'rgba(10,12,16,.92)'; round(c, 60, y, 700, 96, 10);
+    c.fillStyle = p.homeColor; c.fillRect(60, y + 10, 10, 76);
+    c.fillStyle = p.awayColor; c.fillRect(750, y + 10, 10, 76);
+    c.fillStyle = '#fff'; c.font = `700 46px ${FONT}`;
+    text(c, p.home, 90, y + 64, 210);
+    c.textAlign = 'right'; text(c, p.away, 730, y + 64, 210);
+    c.textAlign = 'center'; c.font = `800 56px ${FONT}`; text(c, `${p.a} : ${p.b}`, 410, y + 68, 190);
+    if (p.info) {
+      c.font = `600 26px ${FONT}`;
+      const w = c.measureText(p.info).width + 40;
+      c.fillStyle = 'rgba(10,12,16,.92)'; c.fillRect(410 - w / 2, y + 100, w, 40);
+      c.fillStyle = '#fff'; text(c, p.info, 410, y + 129);
+    }
+  },
+  timer(c, p) {
+    if (p.bg) { const g = c.createLinearGradient(0, 0, 1920, 1080); g.addColorStop(0, '#14304f'); g.addColorStop(1, '#0b1220'); c.fillStyle = g; c.fillRect(0, 0, 1920, 1080); }
+    let s;
+    if (p.mode === 'clock') s = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    else {
+      const t = Math.max(0, Math.ceil((p.end - Date.now()) / 1000)), z = (n) => String(n).padStart(2, '0');
+      s = (t >= 3600 ? Math.floor(t / 3600) + ':' : '') + z(Math.floor(t / 60) % 60) + ':' + z(t % 60);
+    }
+    c.textAlign = 'center'; c.fillStyle = '#fff'; c.shadowColor = 'rgba(0,0,0,.6)'; c.shadowBlur = 20;
+    c.font = `400 72px ${FONT}`; text(c, p.label, 960, 400, 1800);
+    c.font = `700 300px ${FONT}`; text(c, s, 960, 700, 1800);
+  },
+  color(c, p) { const g = c.createLinearGradient(0, 0, 1920, 1080); g.addColorStop(0, p.c1); g.addColorStop(1, p.c2); c.fillStyle = g; c.fillRect(0, 0, 1920, 1080); },
+  test(c, _p, now) {
+    ['#c0c0c0', '#c0c000', '#00c0c0', '#00c000', '#c000c0', '#c00000', '#0000c0'].forEach((k, n) => { c.fillStyle = k; c.fillRect(n * 1920 / 7, 0, 1920 / 7 + 1, 800); });
+    const g = c.createLinearGradient(0, 0, 1920, 0); g.addColorStop(0, '#000'); g.addColorStop(1, '#fff'); c.fillStyle = g; c.fillRect(0, 800, 1920, 280);
+    c.fillStyle = '#fff'; c.beginPath(); c.arc(960 + 700 * Math.sin(now / 900), 940, 60, 0, 7); c.fill();
+    c.fillStyle = '#000a'; c.fillRect(660, 340, 600, 120); c.fillStyle = '#fff'; c.textAlign = 'center'; c.font = `700 72px ${FONT}`;
+    text(c, new Date().toLocaleTimeString([], { hour12: false }), 960, 425);
+  },
+};
+/** Graphics that are meant to sit over a picture rather than fill the frame. */
+export const isOverlayType = (i) => ['title', 'ticker', 'score'].includes(i.type);
+
+const drawing = []; // guards against an input that ends up inside itself
+export function drawInput(c, i, W, H, get, now, depth = 0, prog = 1) {
+  if (!i || depth > 3 || drawing.includes(i)) return;
+  drawing.push(i);
+  try { drawBase(c, i, W, H, get, now, depth, prog); drawLayers(c, i, W, H, get, now, depth, prog); } finally { drawing.pop(); }
+}
+function drawBase(c, i, W, H, get, now, depth, prog) {
+  c.save();
+  const L = i.look;
+  if (GFX[i.type]) {
+    c.scale(W / 1920, H / 1080);
+    GFX[i.type](c, i.p, now, prog);
+  } else if (i.type === 'scene') {
+    c.fillStyle = i.p.bg; c.fillRect(0, 0, W, H);
+    const g = i.p.gap / 200;
+    LAYOUTS[i.p.layout].r.forEach(([x, y, w, h], n) => {
+      const ch = get(i.p.slots[n]);
+      if (!ch || ch === i) return;
+      const full = w === 100 && h === 100, m = full ? 0 : g * W;
+      const X = x / 100 * W + m, Y = y / 100 * H + m, w2 = w / 100 * W - 2 * m, h2 = h / 100 * H - 2 * m;
+      c.save();
+      c.beginPath(); c.roundRect(X, Y, w2, h2, full ? 0 : W * 0.005); c.clip();
+      // Slots are filled edge to edge, so scale the child up and centre it.
+      const s = Math.max(w2 / W, h2 / H);
+      c.translate(X + (w2 - W * s) / 2, Y + (h2 - H * s) / 2);
+      c.scale(s, s);
+      drawInput(c, ch, W, H, get, now, depth + 1);
+      c.restore();
+    });
+  } else {
+    const d = dims(i);
+    if (d) {
+      const [w, h] = d;
+      const s = (L.fit === 'cover' ? Math.max(W / w, H / h) : Math.min(W / w, H / h)) * L.zoom / 100;
+      const m = c.getTransform(); // how many real pixels the picture will cover
+      const src = i.key.on || isGraded(L, i.grade) ? process(i.el, w, h, Math.ceil(w * s * Math.hypot(m.a, m.b)), L, i.key, i.grade) : i.el;
+      c.translate(W / 2 + L.x / 100 * W, H / 2 + L.y / 100 * H);
+      if (L.flip) c.scale(-1, 1);
+      c.imageSmoothingQuality = 'high';
+      c.drawImage(src, -w * s / 2, -h * s / 2, w * s, h * s);
+    } else if (i.type !== 'replay' && depth === 0) {
+      c.fillStyle = '#8b93a1'; c.textAlign = 'center'; c.font = `500 ${H * 0.05}px ${FONT}`;
+      c.fillText(i.status || (i.type === 'mic' || i.mediaEl ? i.name : 'No picture'), W / 2, H / 2, W * 0.9);
+    }
+  }
+  c.restore();
+}
