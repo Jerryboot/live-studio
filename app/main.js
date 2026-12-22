@@ -85,6 +85,36 @@ function startServer() {
   return new Promise((r) => srv.listen(0, '127.0.0.1', () => { port = srv.address().port; r(); }));
 }
 
+// ---------- faces ----------
+// Uses the face finder built into Windows, in its own process. Pictures never leave this PC.
+let facer = null, faceFails = 0;
+function faces({ w, h, data }) {
+  if (faceFails > 2) throw new Error('FACES: The face finder keeps stopping');
+  const f = (facer ||= startFaces());
+  return new Promise((ok, no) => {
+    const id = ++f.n, timer = setTimeout(() => f.p.kill(), 8000);
+    f.wait = { id, ok: (v) => { clearTimeout(timer); ok(v); }, no: (e) => { clearTimeout(timer); no(e); } };
+    const head = Buffer.alloc(12); head.writeInt32LE(id, 0); head.writeInt32LE(w, 4); head.writeInt32LE(h, 8);
+    f.p.stdin.write(head); f.p.stdin.write(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
+  });
+}
+function startFaces() {
+  const p = spawn(path.join(__dirname, 'bin', 'faces.exe'), [], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] }), f = { p, n: 0, wait: null };
+  let buf = '', why = '';
+  p.stdin.on('error', () => {}); p.stdout.setEncoding('utf8');
+  p.stdout.on('data', (d) => {
+    buf += d; const l = buf.split(/\r?\n/); buf = l.pop();
+    for (const s of l) {
+      if (s === 'ready') continue;
+      if (/^(error|unsupported)/.test(s)) { why = 'FACES: This version of Windows has no face finder'; continue; }
+      const [id, ...b] = s.split(' ');
+      if (f.wait?.id === +id) { faceFails = 0; const x = f.wait; f.wait = null; x.ok(b.map((v) => v.split(',').map(Number))); }
+    }
+  });
+  const gone = () => { if (facer === f) { facer = null; faceFails++; } const x = f.wait; f.wait = null; x?.no(new Error(why || 'The face finder stopped')); };
+  p.on('close', gone); p.on('error', () => { why ||= 'FACES: The face finder could not start'; gone(); });
+  return f;
+}
 // ---------- NDI ----------
 const NDI_EXE = path.join(__dirname, 'bin', 'ndi.exe');
 const ndis = new Map(); // id -> process
@@ -233,6 +263,7 @@ const api = {
     b.loadURL(url).catch((e) => send('net-error', { id, msg: 'Page failed to load: ' + e.code }));
     webs.set(id, b);
   },
+  faces,
   ndiSources, openNdi,
   closeInput(id) {
     const r = ndis.get(id);
@@ -375,5 +406,5 @@ else {
     app.emit('studio-ready', win);
   });
   app.on('window-all-closed', () => app.quit());
-  app.on('before-quit', () => { quitting = true; stopRemote(); if (ndiFinder) ndiFinder.kill(); for (const id of [...nets.keys(), ...webs.keys(), ...ndis.keys()]) api.closeInput(id); });
+  app.on('before-quit', () => { quitting = true; stopRemote(); if (ndiFinder) ndiFinder.kill(); if (facer) facer.p.kill(); for (const id of [...nets.keys(), ...webs.keys(), ...ndis.keys()]) api.closeInput(id); });
 }
