@@ -1,6 +1,6 @@
 'use strict';
 const { contextBridge, ipcRenderer } = require('electron');
-const EVENTS = ['sink', 'need-key', 'congested', 'line-silent', 'net-error', 'web-frame', 'remote-cmd'];
+const EVENTS = ['sink', 'need-key', 'congested', 'line-silent', 'net-error', 'web-frame', 'remote-cmd', 'displays', 'screen-closed'];
 contextBridge.exposeInMainWorld('studio', {
   call: (name, arg) => ipcRenderer.invoke('api', name, arg),
   header: (feed, info) => ipcRenderer.send('feed-header', feed, info),

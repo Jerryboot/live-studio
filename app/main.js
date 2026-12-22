@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, desktopCapturer, dialog, safeStorage, shell, session, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, desktopCapturer, dialog, safeStorage, shell, session, Menu, screen, powerSaveBlocker } = require('electron');
 const http = require('http');
 const fs = require('fs');
 const os = require('os');
@@ -196,6 +196,59 @@ function startRemote() {
 }
 function stopRemote() { if (remote) { remote.srv.closeAllConnections(); remote.srv.close(); remote = null; } }
 
+// ---------- output on a second screen ----------
+const outWins = new Map(); // display id -> full-screen window
+const outReady = new Set(); // displays the app has just asked to open
+let awake = null;
+const shows = () => screen.getAllDisplays().filter((d) => d.bounds.width);
+function displays() {
+  const here = screen.getDisplayMatching(win.getBounds()).id;
+  return shows().map((d, n) => ({ id: String(d.id), name: d.label || 'Screen ' + (n + 1), w: Math.round(d.size.width * d.scaleFactor), h: Math.round(d.size.height * d.scaleFactor), hz: Math.round(d.displayFrequency || 0), main: d.id === screen.getPrimaryDisplay().id, here: d.id === here }));
+}
+function closeScreen(id) { const w = outWins.get(id); if (w && !w.isDestroyed()) w.destroy(); }
+function watchScreens() {
+  let t;
+  const tell = () => { clearTimeout(t); t = setTimeout(() => { if (win && !win.isDestroyed()) send('displays', displays()); }, 400); };
+  screen.on('display-added', tell);
+  // Closed at once, because Windows would otherwise move it on top of the operator's screen.
+  screen.on('display-removed', (_e, d) => { closeScreen(String(d.id)); tell(); });
+  screen.on('display-metrics-changed', () => { for (const d of shows()) { const w = outWins.get(String(d.id)); if (w && !w.isDestroyed()) w.setBounds(d.bounds); } tell(); });
+  win.on('moved', tell);
+  // If the app page starts again, it opens its screens itself.
+  win.webContents.on('did-navigate', () => { for (const id of [...outWins.keys()]) closeScreen(id); });
+  win.webContents.setWindowOpenHandler(({ url, frameName }) => {
+    const id = (/^screen-(-?\d+)$/.exec(frameName) || [])[1], d = id && outReady.delete(id) && shows().find((x) => String(x.id) === id);
+    if (url !== 'about:blank' || !d) return { action: 'deny' };
+    return { action: 'allow', overrideBrowserWindowOptions: { ...d.bounds, show: false, frame: false, thickFrame: false, roundedCorners: false, hasShadow: false, resizable: false, movable: false, minimizable: false, maximizable: false, focusable: false, skipTaskbar: true, enableLargerThanScreen: true, backgroundColor: '#000000', title: 'Live Studio output', webPreferences: { backgroundThrottling: false, sandbox: true, contextIsolation: true, nodeIntegration: false } } };
+  });
+  win.webContents.on('did-create-window', (w, { frameName }) => {
+    const id = frameName.slice(7), d = shows().find((x) => String(x.id) === id);
+    outWins.set(id, w);
+    w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    w.webContents.on('will-navigate', (e) => e.preventDefault());
+    w.on('closed', () => {
+      if (outWins.get(id) === w) outWins.delete(id);
+      if (!outWins.size && awake !== null) { powerSaveBlocker.stop(awake); awake = null; }
+      send('screen-closed', id);
+    });
+    if (awake === null) awake = powerSaveBlocker.start('prevent-display-sleep');
+    // Set again after opening: Windows first shrinks it to leave room for a taskbar, and scaling can differ between screens.
+    const fit = () => { if (d && !w.isDestroyed()) w.setBounds(d.bounds); };
+    w.setAlwaysOnTop(true, 'screen-saver'); fit();
+    if (process.env.LIVESTUDIO_HIDDEN) return;
+    w.showInactive(); fit();
+  });
+}
+/** Asks Windows to extend the desktop onto the other screen instead of copying it. */
+function extendDesktop() {
+  const code = 'Add-Type -Namespace L -Name D -MemberDefinition \'[DllImport("user32.dll")] public static extern int SetDisplayConfig(uint a, IntPtr b, uint c, IntPtr d, uint f);\'; exit [L.D]::SetDisplayConfig(0,[IntPtr]::Zero,0,[IntPtr]::Zero,0x84)';
+  return new Promise((ok, no) => {
+    const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', code], { windowsHide: true });
+    p.on('error', () => no(new Error('Windows could not change the screens. Press Windows + P and choose Extend.')));
+    p.on('close', (c) => (c === 0 && shows().length > 1 ? ok() : setTimeout(() => (c === 0 && shows().length > 1 ? ok() : no(new Error('Windows found no second screen. Check that the cable is in and the screen is on, then try again.'))), 2500)));
+  });
+}
+
 // ---------- helpers ----------
 const NET_OK = /^(rtsps?|rtmps?|srt|https?|udp):\/\//i;
 function loadKeys() {
@@ -263,7 +316,8 @@ const api = {
     b.loadURL(url).catch((e) => send('net-error', { id, msg: 'Page failed to load: ' + e.code }));
     webs.set(id, b);
   },
-  faces,
+  faces, displays, closeScreen, extendDesktop,
+  screenReady(id) { outReady.add(String(id)); },
   ndiSources, openNdi,
   closeInput(id) {
     const r = ndis.get(id);
@@ -388,7 +442,7 @@ else {
     ws.on('will-download', (e) => e.preventDefault());
     win = new BrowserWindow({ width: 1600, height: 950, minWidth: 1120, minHeight: 700, backgroundColor: '#14161a', title: 'Live Studio', show: !process.env.LIVESTUDIO_HIDDEN,
       webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' } });
-    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    watchScreens();
     win.webContents.on('will-navigate', (e) => e.preventDefault());
     win.on('close', async (e) => {
       if (quitting) return;
