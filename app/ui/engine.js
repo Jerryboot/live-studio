@@ -17,7 +17,7 @@ export class Engine extends EventTarget {
     this.trans = null; // {from,to,start,dur,type,t}
     this.ftb = 0; this.ftbTarget = 0;
     this.overlays = [null, null, null, null].map(() => ({ id: '', on: false, a: 0 }));
-    this.set = { res: 2160, fps: 30, codec: 'hevc', quality: 'balanced', cap: 14, compatCap: 4.5, vertCap: 4.5, vertX: 50, audioK: 160, transType: 'fade', transMs: 500, replay: true };
+    this.set = { res: 2160, fps: 30, codec: 'hevc', quality: 'balanced', cap: 14, compatCap: 4.5, vertCap: 4.5, vertX: 50, audioK: 160, transType: 'fade', transMs: 500, hold: 10, replay: true };
     this.feeds = new Map();
     this.canvas = document.createElement('canvas');
     this.ctx = this.canvas.getContext('2d', { alpha: false, desynchronized: true });

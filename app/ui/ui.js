@@ -334,7 +334,7 @@ const anyLive = () => dests.some((d) => active(d.id));
 const start = async (o) => {
   const f = await eng.startFeed(o.feed);
   sinks.set(o.id, { state: 'connecting', bytes: 0 });
-  try { await studio.call('startSink', { ...o, codec: f.spec.codec }); } catch (e) { sinks.delete(o.id); release(o.feed); throw e; }
+  try { await studio.call('startSink', { ...o, codec: f.spec.codec, hold: eng.set.hold }); } catch (e) { sinks.delete(o.id); release(o.feed); throw e; }
 };
 function release(feed) {
   const used = [...dests, ...recs].some((d) => d.feed === feed && active(d.id));
@@ -401,6 +401,8 @@ studio.on('sink', (s) => {
   if (was?.state !== s.state) { if (tab === 'live') panel(); header(); }
 });
 studio.on('need-key', (f) => { const x = eng.feeds.get(f); if (x) x.wantKey = true; });
+// The line went dead rather than slow: give the recording and other destinations full quality back.
+studio.on('line-silent', (f) => { const x = eng.feeds.get(f); if (x) x.factor = 1; });
 studio.on('congested', (f) => {
   const x = eng.feeds.get(f); if (!x) return;
   x.factor = Math.max(0.2, x.factor * 0.7); x.congAt = performance.now();
@@ -421,6 +423,8 @@ function panel() {
   $('panel').replaceChildren(...PANELS[tab]().flat().filter(Boolean));
   $('panel').scrollTop = y;
 }
+const HOLD = { 2: '2 minutes', 5: '5 minutes', 10: '10 minutes', 30: '30 minutes', 0: 'Until I stop it' };
+const untilText = (s) => (s.state === 'reconnecting' && s.until ? `. Trying until ${new Date(s.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '');
 const stateText = { connecting: 'Connecting', live: 'Live', reconnecting: 'Reconnecting', stopping: 'Finishing', stopped: 'Off', error: 'Stopped with a problem' };
 const VIDEO = ['camera', 'screen', 'media', 'net', 'web', 'ndi'];
 const PANELS = {
@@ -431,11 +435,14 @@ const PANELS = {
         return h('div', { class: 'dest' },
           h('div', { class: 'top' }, h('input', { type: 'checkbox', checked: d.on, disabled: a, 'aria-label': 'Use ' + d.name, onchange() { d.on = this.checked; save(); } }), h('b', {}, d.name),
             anyLive() || a ? h('button', { onclick: guard(async () => { if (a) await studio.call('stopSink', d.id); else await start(d); panel(); }) }, a ? 'Stop' : 'Start') : h('button', { onclick: () => destDialog(d) }, 'Edit')),
-          h('div', { class: 's' + (s?.state === 'live' ? ' live' : s?.msg ? ' bad' : '') }, a || s?.msg ? `${stateText[s.state]}${s.msg ? ': ' + s.msg : ''}` : `${FEEDS[d.feed]}${PRESETS_NEED_KEY(d) ? (keys[d.id] ? ', key saved' : ', key needed') : ''}`));
+          h('div', { class: 's' + (s?.state === 'live' ? ' live' : s?.msg ? ' bad' : '') }, a || s?.msg ? `${stateText[s.state]}${s.msg ? ': ' + s.msg : ''}${untilText(s)}` : `${FEEDS[d.feed]}${PRESETS_NEED_KEY(d) ? (keys[d.id] ? ', key saved' : ', key needed') : ''}`));
       }),
       h('h3', {}, 'Add a destination'),
       h('div', { class: 'row' }, Object.entries(PRESETS).map(([, p]) => h('button', { onclick: () => destDialog({ ...p, id: 'd' + Date.now().toString(36), on: true, fresh: true }) }, p.name))),
       help('YouTube accepts 4K in HEVC and AV1. Facebook and Twitch get their own 1080p H.264 stream at the same time.'),
+      h('h3', {}, 'If the internet drops'),
+      (() => { const p = field('Keep trying for', pick(HOLD, String(eng.set.hold), (v) => { eng.set.hold = +v; save(); })); p.querySelector('select').disabled = anyLive(); return p; })(),
+      help('Your show keeps running and Live Studio reconnects by itself. Each platform also has its own limit. On YouTube, turn off Auto-stop for the stream. On Twitch, turn on Disconnect Protection, which allows 90 seconds. Facebook allows 2 to 3 minutes.'),
       h('h3', {}, 'Recording'), help(pair.on ? 'Advanced recording is on. Record saves what you chose under Advanced recording.' : 'Record saves the live output, exactly as viewers see and hear it.'),
       check('Also record a vertical 9:16 copy', recVert, (v) => { recVert = v; panel(); }),
       ...(recVert ? [vertPrev, help('This is the vertical picture. Video is centred, and titles are fitted to the narrow frame.'), field('Move left / right', range(eng.set.vertX, 0, 100, 1, '%', (v) => { eng.set.vertX = v; save(); }))] : []),
@@ -625,7 +632,7 @@ async function header() {
   $('rec').textContent = rec ? 'Stop recording' : 'Record'; $('rec').classList.toggle('on', rec);
   $('clock').textContent = live ? new Date(performance.now() - plan.started).toISOString().slice(11, 19) : '';
   const bad = dests.find((d) => sinks.get(d.id)?.state === 'reconnecting'), slow = [...eng.feeds.values()].some((f) => f.factor < 0.95), H = $('s-health');
-  H.textContent = bad ? bad.name + ' is reconnecting' : slow ? 'Upload is slow, quality reduced' : `${eng.stats.fps} fps`;
+  H.textContent = bad ? bad.name + ' lost connection, reconnecting' : slow ? 'Upload is slow, quality reduced' : `${eng.stats.fps} fps`;
   H.className = 'stat ' + (bad || slow ? 'bad' : live ? 'good' : '');
   for (const f of eng.feeds.values()) if (f.factor < 1 && t - (f.congAt || 0) > 10000) f.factor = Math.min(1, f.factor * 1.03);
   if (plan.on && live) budget();
