@@ -240,7 +240,7 @@ const api = {
     const w = webs.get(id);
     if (w) { webs.delete(id); if (!w.isDestroyed()) w.destroy(); }
   },
-  startSink({ id, feed, kind, url, name, codec }) {
+  startSink({ id, feed, kind, url, name, codec, hold }) {
     if (sinks.has(id)) throw new Error('Already running');
     let target;
     if (kind === 'file') {
@@ -260,11 +260,12 @@ const api = {
       const full = key ? url.replace(/\/+$/, '') + '/' + key : url;
       target = () => full;
     }
-    const s = new Sink({ id, feed, kind, target }, {
+    const s = new Sink({ id, feed, kind, target, holdMs: Math.max(0, +hold || 0) * 6e4 }, {
       ffmpeg: FFMPEG,
       status: (v) => { send('sink', v); if (v.state === 'stopped' || (v.state === 'error')) sinks.delete(id); },
       needKey: (f) => send('need-key', f),
       congested: (f) => send('congested', f),
+      silent: (f) => send('line-silent', f),
     });
     sinks.set(id, s);
     if (headers.has(feed)) s.setHeader(headers.get(feed));

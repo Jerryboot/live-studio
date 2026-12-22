@@ -16,6 +16,10 @@ class Sink {
     this.header = null;
     this.capBps = 12e6;
     this.lastErr = '';
+    // A lost connection is retried for holdMs before this destination gives up. 0 means never give up.
+    this.holdMs = o.holdMs || 0;
+    this.lostAt = 0;
+    this.everLive = false;
     this.done = new Promise((r) => (this.resolveDone = r));
   }
 
@@ -42,7 +46,9 @@ class Sink {
       // Crash-safe while recording, becomes a normal MP4 when finished.
       args.push('-movflags', '+hybrid_fragmented', '-f', 'mp4', '-n', this.target_);
     }
-    this.report('connecting');
+    if (this.lostAt) this.report('reconnecting', this.lastErr); else this.report('connecting');
+    this.movedAt = Date.now();
+    this.watch();
     const p = (this.proc = spawn(this.hooks.ffmpeg, args, { windowsHide: true }));
     p.stdin.on('error', () => {});
     p.stdin.write(this.header);
@@ -55,7 +61,10 @@ class Sink {
         const m = /^out_time_us=(\d+)/.exec(l);
         if (m && +m[1] > this.outTime) {
           this.outTime = +m[1];
+          this.movedAt = Date.now();
           this.retry = 0;
+          this.lostAt = 0;
+          this.everLive = true;
           if (this.state !== 'live' && !this.stopped) { this.liveAt = Date.now(); this.report('live'); }
         }
       }
@@ -87,19 +96,49 @@ class Sink {
 
   report(state, msg) {
     this.state = state;
-    this.hooks.status({ id: this.id, state, msg: msg || '', bytes: this.bytes, drops: this.drops, file: this.kind === 'file' ? this.target_ : undefined });
+    this.hooks.status({ id: this.id, state, msg: msg || '', until: this.lostAt && this.holdMs ? this.lostAt + this.holdMs : 0, bytes: this.bytes, drops: this.drops, file: this.kind === 'file' ? this.target_ : undefined });
+  }
+
+  /** A dead line often gives no error at all, so notice when data stops moving. */
+  watch() {
+    clearInterval(this.watcher);
+    if (this.kind === 'file') return;
+    this.watcher = setInterval(() => {
+      if (!this.proc || this.stopped) return;
+      const quiet = Date.now() - this.movedAt, silent = this.state === 'live' && quiet > 2500;
+      if (silent !== this.silent) { this.silent = silent; if (silent) this.hooks.silent(this.feed); }
+      // An SRT address may be waiting for the other side to call, so only a stream that was live counts.
+      if (quiet > (this.state === 'live' ? 10000 : this.kind === 'srt' ? Infinity : 12000)) { this.lastErr = 'No signal to the server. Check your internet connection'; this.proc.kill(); }
+    }, 1000);
   }
 
   closed(code) {
     this.proc = null;
+    clearInterval(this.watcher);
     if (this.stopped) {
       const bad = this.kind === 'file' && code !== 0;
       this.report(bad ? 'error' : 'stopped', bad ? this.lastErr : '');
       return this.resolveDone();
     }
-    const wait = Math.min(15, 2 ** this.retry++);
-    this.report('reconnecting', `${this.lastErr || 'Connection closed'} (retrying in ${wait}s)`);
-    this.timer = setTimeout(() => this.launch(), wait * 1000);
+    if (this.kind === 'file') {
+      const wait = Math.min(15, 2 ** this.retry++);
+      this.report('reconnecting', `${this.lastErr || 'Recording stopped'} (retrying in ${wait}s)`);
+      this.timer = setTimeout(() => this.launch(), wait * 1000);
+      return;
+    }
+    this.lostAt ||= Date.now();
+    // Quick at first, then every 5 seconds, so the stream returns soon after the internet does.
+    const wait = Math.min(5, 2 ** this.retry++) * 1000, left = this.holdMs ? this.lostAt + this.holdMs - Date.now() : Infinity;
+    if (left <= 0) return this.giveUp();
+    this.report('reconnecting', this.lastErr || 'Connection closed');
+    this.timer = setTimeout(() => (left <= wait ? this.giveUp() : this.launch()), Math.min(wait, left));
+  }
+
+  giveUp() {
+    const n = this.holdMs / 6e4, why = this.lastErr ? ' ' + this.lastErr + '.' : '';
+    this.stopped = true;
+    this.report('error', `${this.everLive ? 'This stream ended: the connection did not come back' : 'Could not connect'} within ${n} minute${n === 1 ? '' : 's'}.${why}`);
+    this.resolveDone();
   }
 
   write(track, ts, key, data) {
@@ -109,7 +148,9 @@ class Sink {
     const oneSecond = Math.max(this.capBps / 8, 250000);
     // Data always queues while a connection opens; that says nothing about upload speed.
     const settled = this.state === 'live' && Date.now() - this.liveAt > 4000;
-    if (settled && queued > oneSecond && Date.now() - (this.lastCong || 0) > 3000) {
+    // A slow line still moves. A dead one must not lower the quality of the recording and other destinations.
+    const moving = Date.now() - this.movedAt < 1500;
+    if (settled && moving && queued > oneSecond && Date.now() - (this.lastCong || 0) > 3000) {
       this.lastCong = Date.now();
       this.hooks.congested(this.feed);
     }
@@ -147,6 +188,7 @@ class Sink {
     if (this.stopped) return this.done;
     this.stopped = true;
     clearTimeout(this.timer);
+    clearInterval(this.watcher);
     const p = this.proc;
     if (!p) {
       this.report('stopped');
