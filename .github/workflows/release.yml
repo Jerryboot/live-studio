@@ -1,6 +1,6 @@
 name: Build test version
 # Puts the app together from this code plus the official Electron and FFmpeg downloads,
-# checks every file against files.sha256, and attaches the zip to the release.
+# checks every file against files.sha256, and publishes the zip as a release.
 on:
   workflow_dispatch:
   push:
@@ -31,10 +31,12 @@ jobs:
           cd out/LiveStudio
           sha256sum -c --quiet ../../files.sha256
           diff <(cut -c67- ../../files.sha256 | sort) <(find . -type f -printf '%P\n' | sort)
-      - name: Attach to the release
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          cd out && zip -q -r -9 ../LiveStudio-1.0.0-test.zip LiveStudio && cd ..
-          gh release upload v1.0.0-test LiveStudio-1.0.0-test.zip --clobber
+          V=1.0.1; TAG="v$V-test"; ZIP="LiveStudio-$V-test.zip"
+          test "$(jq -r .version app/package.json)" = "$V"
+          (cd out && zip -q -r -9 "../$ZIP" LiveStudio)
+          gh release create "$TAG" "$ZIP" --prerelease --target "$GITHUB_SHA" --title "Live Studio $V test version" --notes-file NOTES.md
