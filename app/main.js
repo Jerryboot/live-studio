@@ -1,0 +1,342 @@
+'use strict';
+const { app, BrowserWindow, ipcMain, desktopCapturer, dialog, safeStorage, shell, session, Menu } = require('electron');
+const http = require('http');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
+const { Sink } = require('./sink');
+
+const FFMPEG = path.join(__dirname, 'bin', 'ffmpeg.exe');
+const DATA = process.env.LIVESTUDIO_DATA || path.join(path.dirname(process.execPath), 'data');
+fs.mkdirSync(DATA, { recursive: true });
+app.setPath('userData', path.join(DATA, 'profile'));
+const STATE = path.join(DATA, 'show.json');
+const KEYS = path.join(DATA, 'keys.bin');
+
+const token = crypto.randomBytes(16).toString('hex');
+let win, port, quitting = false;
+let hasNvenc = true;
+const media = new Map(); // id -> file path
+const nets = new Map(); // id -> {url, listen}
+const webs = new Map(); // id -> BrowserWindow
+const sinks = new Map();
+const headers = new Map(); // feed -> info
+
+const send = (ch, v) => { if (win && !win.isDestroyed()) win.webContents.send(ch, v); };
+
+// ---------- local server: app files, media files and network inputs ----------
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/mp4', '.webm': 'video/webm', '.mkv': 'video/x-matroska',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.flac': 'audio/flac',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml' };
+
+function sendFile(req, res, file) {
+  let st;
+  try { st = fs.statSync(file); } catch { res.writeHead(404); return res.end(); }
+  const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+  const m = /^bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
+  const start = m ? +m[1] : 0;
+  const end = m && m[2] ? Math.min(+m[2], st.size - 1) : st.size - 1;
+  if (start >= st.size && st.size) { res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }); return res.end(); }
+  const h = { 'Content-Type': type, 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
+  if (m) h['Content-Range'] = `bytes ${start}-${end}/${st.size}`;
+  res.writeHead(m ? 206 : 200, h);
+  const s = fs.createReadStream(file, { start, end });
+  s.on('error', () => res.destroy());
+  res.on('close', () => s.destroy());
+  s.pipe(res);
+}
+
+function serveNet(res, n) {
+  const pre = [];
+  if (/^rtsp/i.test(n.url)) pre.push('-rtsp_transport', 'tcp');
+  if (n.listen && /^rtmp/i.test(n.url)) pre.push('-listen', '1');
+  const v = hasNvenc ? ['-c:v', 'h264_nvenc', '-preset', 'p4', '-tune', 'll', '-rc', 'vbr', '-cq', '19', '-b:v', '0', '-maxrate', '60M', '-bufsize', '60M']
+    : ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', '18'];
+  const p = spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-analyzeduration', '1000000', '-probesize', '3000000', ...pre, '-i', n.url,
+    '-map', '0:v:0?', '-map', '0:a:0?', ...v, '-pix_fmt', 'yuv420p', '-g', '30', '-bf', '0',
+    '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '192k',
+    '-f', 'mp4', '-movflags', 'empty_moov+default_base_moof+frag_keyframe', '-frag_duration', '200000', 'pipe:1'], { windowsHide: true });
+  n.proc = p;
+  let err = '';
+  p.stderr.on('data', (d) => { err = String(d).trim().split('\n').pop().slice(0, 200); });
+  p.stdin.on('error', () => {});
+  res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' });
+  p.stdout.pipe(res);
+  p.on('close', () => { if (err) send('net-error', { id: n.id, msg: err.split(n.url).join('[address]') }); });
+  res.on('close', () => p.kill());
+}
+
+function startServer() {
+  const srv = http.createServer((req, res) => {
+    const parts = decodeURIComponent(req.url.split('?')[0]).split('/').filter(Boolean);
+    if (parts.shift() !== token) { res.writeHead(403); return res.end(); }
+    const [kind, name] = parts;
+    if (kind === 'app' && /^[\w.-]+$/.test(name || '')) return sendFile(req, res, path.join(__dirname, 'ui', name));
+    if (kind === 'media' && media.has(name)) return sendFile(req, res, media.get(name));
+    if (kind === 'net' && nets.has(name)) return serveNet(res, nets.get(name));
+    res.writeHead(404); res.end();
+  });
+  return new Promise((r) => srv.listen(0, '127.0.0.1', () => { port = srv.address().port; r(); }));
+}
+
+// ---------- NDI ----------
+const NDI_EXE = path.join(__dirname, 'bin', 'ndi.exe');
+const ndis = new Map(); // id -> process
+let ndiFinder = null, ndiNames = [];
+/** Uses the NDI runtime already installed on this PC (NDI Tools, vMix and others include it). */
+function ndiDll() {
+  const pf = [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(Boolean);
+  const dirs = ['NDI_RUNTIME_DIR_V6', 'NDI_RUNTIME_DIR_V5', 'NDI_RUNTIME_DIR_V4'].map((k) => process.env[k]).filter(Boolean);
+  for (const p of pf) {
+    dirs.push(path.join(p, 'NDI', 'NDI 6 Runtime', 'v6'), path.join(p, 'NDI', 'NDI 6 Tools', 'Runtime'), path.join(p, 'NDI', 'NDI 5 Runtime', 'v5'), path.join(p, 'NDI', 'NDI 5 Tools', 'Runtime'), path.join(p, 'vMix', 'ndi', 'x64'));
+  }
+  for (const d of dirs) for (const f of ['Processing.NDI.Lib.x64.dll', 'Processing.NDI.Lib.dll']) if (fs.existsSync(path.join(d, f))) return path.join(d, f);
+  throw new Error('NDI is not installed on this PC. Install the free NDI Tools from ndi.video, then try again.');
+}
+function ndiRun(args, onLine) {
+  const p = spawn(NDI_EXE, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  let buf = '';
+  p.stdin.on('error', () => {});
+  p.stdout.setEncoding('utf8');
+  p.stdout.on('data', (d) => { buf += d; const l = buf.split(/\r?\n/); buf = l.pop(); l.forEach(onLine); });
+  return p;
+}
+function ndiSources() {
+  if (!ndiFinder) {
+    const p = (ndiFinder = ndiRun(['find', ndiDll()], (l) => { if (l[0] === '[') ndiNames = JSON.parse(l); }));
+    const gone = () => { if (ndiFinder === p) { ndiFinder = null; ndiNames = []; } };
+    p.on('close', gone); p.on('error', gone);
+  }
+  return ndiNames;
+}
+function openNdi({ id, source, low }) {
+  api.closeInput(id);
+  const key = crypto.randomBytes(16).toString('hex');
+  return new Promise((ok, no) => {
+    const p = ndiRun(['recv', ndiDll(), low ? 'low' : 'full', key], (l) => {
+      if (l.startsWith('port ')) ok(`http://127.0.0.1:${+l.slice(5)}/${key}`);
+      else if (l.startsWith('error ')) no(new Error(l.slice(6)));
+    });
+    ndis.set(id, p);
+    p.on('error', (e) => no(e));
+    p.on('close', () => { if (ndis.get(id) === p) ndis.delete(id); no(new Error('The NDI receiver stopped')); });
+    p.stdin.write(source.replace(/[\r\n]/g, '') + '\n');
+  });
+}
+
+// ---------- phone / tablet remote ----------
+let remote = null, remoteState = {};
+function lanIPs() {
+  return Object.values(os.networkInterfaces()).flat().filter((a) => a.family === 'IPv4' && !a.internal).map((a) => a.address);
+}
+const REMOTE_CMDS = new Set(['preview', 'take', 'cut', 'auto', 'ftb', 'overlay', 'replay', 'record']);
+function startRemote() {
+  if (remote) return Promise.resolve(remote.info);
+  const code = crypto.randomBytes(6).toString('hex');
+  const srv = http.createServer((req, res) => {
+    const parts = req.url.split('/').filter(Boolean);
+    if (parts[0] !== code) { res.writeHead(403); return res.end('Open the full link shown in Live Studio.'); }
+    if (!parts[1]) return sendFile(req, res, path.join(__dirname, 'ui', 'remote.html'));
+    if (parts[1] === 'state') { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); return res.end(JSON.stringify(remoteState)); }
+    if (parts[1] === 'cmd' && req.method === 'POST') {
+      let b = '';
+      req.on('data', (d) => { b += d; if (b.length > 2000) req.destroy(); });
+      req.on('end', () => {
+        try { const c = JSON.parse(b); if (REMOTE_CMDS.has(c.cmd)) send('remote-cmd', c); } catch { /* ignore malformed */ }
+        res.writeHead(204); res.end();
+      });
+      return;
+    }
+    res.writeHead(404); res.end();
+  });
+  return new Promise((resolve, reject) => {
+    srv.once('error', reject);
+    srv.listen(process.env.LIVESTUDIO_REMOTE_PORT || 8099, () => {
+      const p = srv.address().port;
+      remote = { srv, info: { urls: lanIPs().map((ip) => `http://${ip}:${p}/${code}/`), local: `http://127.0.0.1:${p}/${code}/` } };
+      resolve(remote.info);
+    });
+  });
+}
+function stopRemote() { if (remote) { remote.srv.closeAllConnections(); remote.srv.close(); remote = null; } }
+
+// ---------- helpers ----------
+const NET_OK = /^(rtsps?|rtmps?|srt|https?|udp):\/\//i;
+function loadKeys() {
+  try { return JSON.parse(safeStorage.decryptString(fs.readFileSync(KEYS))); } catch { return {}; }
+}
+function writeAtomic(file, data) { fs.writeFileSync(file + '.tmp', data); fs.renameSync(file + '.tmp', file); }
+const recDir = () => process.env.LIVESTUDIO_REC || path.join(app.getPath('videos'), 'LiveStudio');
+
+const api = {
+  init() {
+    let show = null;
+    try { show = JSON.parse(fs.readFileSync(STATE, 'utf8')); } catch { /* first run */ }
+    return { show, base: `/${token}`, recDir: recDir(), ips: lanIPs() };
+  },
+  saveShow(s) { writeAtomic(STATE, JSON.stringify(s, null, 1)); },
+  keyInfo() { const k = loadKeys(); return Object.fromEntries(Object.keys(k).map((i) => [i, !!k[i]])); },
+  setKey({ id, key }) {
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows encryption is unavailable, so the key was not saved.');
+    const k = loadKeys();
+    if (key) k[id] = key; else delete k[id];
+    writeAtomic(KEYS, safeStorage.encryptString(JSON.stringify(k)));
+  },
+  async sources() {
+    const s = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 240, height: 135 } });
+    return s.map((x) => ({ id: x.id, name: x.name, thumb: x.thumbnail.toDataURL() }));
+  },
+  async pickFiles() {
+    const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], filters: [
+      { name: 'Video, audio and pictures', extensions: Object.keys(MIME).filter((e) => !/html|js|css/.test(e)).map((e) => e.slice(1)) }, { name: 'All files', extensions: ['*'] }] });
+    return r.canceled ? [] : r.filePaths;
+  },
+  openMedia({ id, file }) {
+    if (!fs.existsSync(file)) throw new Error('File not found: ' + file);
+    media.set(id, file);
+    return { url: `/${token}/media/${id}`, type: (MIME[path.extname(file).toLowerCase()] || 'video/').split('/')[0], name: path.basename(file) };
+  },
+  async pickLut() {
+    const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'LUT (.cube)', extensions: ['cube'] }] });
+    return r.canceled ? '' : r.filePaths[0];
+  },
+  readLut(file) {
+    if (!/\.cube$/i.test(file)) throw new Error('Choose a .cube LUT file.');
+    if (!fs.existsSync(file)) throw new Error('LUT file not found: ' + path.basename(file));
+    if (fs.statSync(file).size > 20e6) throw new Error('This LUT file is too large.');
+    return fs.readFileSync(file, 'utf8');
+  },
+  openNet({ id, url, listen }) {
+    if (!NET_OK.test(url)) throw new Error('Address must start with rtsp, rtmp, srt, http(s) or udp.');
+    nets.set(id, { id, url, listen });
+    return `/${token}/net/${id}`;
+  },
+  openWeb({ id, url, w, h }) {
+    if (!/^https?:\/\//i.test(url)) throw new Error('Web address must start with http:// or https://');
+    api.closeInput(id);
+    const b = new BrowserWindow({ show: false, width: w, height: h, useContentSize: true, enableLargerThanScreen: true, transparent: true, frame: false,
+      webPreferences: { offscreen: true, partition: 'websource', sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
+    b.setContentSize(w, h); // creation is limited to the monitor size, this is not
+    b.webContents.setAudioMuted(true);
+    b.webContents.setFrameRate(30);
+    b.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    b.webContents.on('paint', (_e, _d, img) => {
+      const s = img.getSize();
+      if (s.width) send('web-frame', { id, w: s.width, h: s.height, data: img.toBitmap() });
+    });
+    b.loadURL(url).catch((e) => send('net-error', { id, msg: 'Page failed to load: ' + e.code }));
+    webs.set(id, b);
+  },
+  ndiSources, openNdi,
+  closeInput(id) {
+    const r = ndis.get(id);
+    if (r) { ndis.delete(id); r.kill(); }
+    media.delete(id);
+    const n = nets.get(id);
+    if (n) { if (n.proc) n.proc.kill(); nets.delete(id); }
+    const w = webs.get(id);
+    if (w) { webs.delete(id); if (!w.isDestroyed()) w.destroy(); }
+  },
+  startSink({ id, feed, kind, url, name, codec }) {
+    if (sinks.has(id)) throw new Error('Already running');
+    let target;
+    if (kind === 'file') {
+      fs.mkdirSync(recDir(), { recursive: true });
+      const stamp = new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 19).replace('T', ' ').replace(/:/g, '-');
+      target = (n) => {
+        let f, i = n;
+        do { f = path.join(recDir(), `${stamp} ${name || feed}${i ? ' part' + (i + 1) : ''}.mp4`); i++; } while (fs.existsSync(f));
+        return f;
+      };
+    } else {
+      const key = loadKeys()[id] || '';
+      if (kind === 'rtmp' && !/^rtmps?:\/\//i.test(url)) throw new Error('Server address must start with rtmp:// or rtmps://');
+      if (kind === 'srt' && !/^srt:\/\//i.test(url)) throw new Error('Address must start with srt://');
+      if (kind === 'srt' && codec === 'av1') throw new Error('SRT cannot carry AV1. Choose HEVC or H.264.');
+      const full = key ? url.replace(/\/+$/, '') + '/' + key : url;
+      target = () => full;
+    }
+    const s = new Sink({ id, feed, kind, target }, {
+      ffmpeg: FFMPEG,
+      status: (v) => { send('sink', v); if (v.state === 'stopped' || (v.state === 'error')) sinks.delete(id); },
+      needKey: (f) => send('need-key', f),
+      congested: (f) => send('congested', f),
+    });
+    sinks.set(id, s);
+    if (headers.has(feed)) s.setHeader(headers.get(feed));
+  },
+  async stopSink(id) { const s = sinks.get(id); if (s) await s.stop(); },
+  sinkStats() { return [...sinks.values()].map((s) => ({ id: s.id, bytes: s.bytes, drops: s.drops, state: s.state, queued: s.proc ? s.proc.stdin.writableLength : 0 })); },
+  feedStop(feed) { headers.delete(feed); },
+  startRemote, stopRemote,
+  openRecordings() { fs.mkdirSync(recDir(), { recursive: true }); return shell.openPath(recDir()); },
+};
+
+function wire() {
+  const own = (e) => e.sender === win?.webContents && e.senderFrame === win.webContents.mainFrame;
+  ipcMain.handle('api', async (e, name, arg) => {
+    if (!own(e) || !Object.hasOwn(api, name)) throw new Error('blocked');
+    return api[name](arg);
+  });
+  ipcMain.on('feed-header', (e, feed, info) => {
+    if (!own(e)) return;
+    headers.set(feed, info);
+    for (const s of sinks.values()) if (s.feed === feed && !s.header) s.setHeader(info);
+  });
+  ipcMain.on('chunk', (e, feed, track, ts, key, data, cap) => {
+    if (!own(e)) return;
+    for (const s of sinks.values()) {
+      if (feed !== '*' && s.feed !== feed) continue;
+      if (cap) s.capBps = cap;
+      s.write(track, ts, key, data);
+    }
+  });
+  ipcMain.on('remote-state', (e, s) => { if (own(e)) remoteState = s; });
+}
+
+function detectNvenc() {
+  const p = spawn(FFMPEG, ['-loglevel', 'quiet', '-f', 'lavfi', '-i', 'color=s=640x360:r=30', '-frames:v', '2', '-c:v', 'h264_nvenc', '-f', 'null', '-'], { windowsHide: true });
+  p.on('close', (c) => { hasNvenc = c === 0; });
+  p.on('error', () => { hasNvenc = false; });
+}
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', () => { if (win) { win.restore(); win.focus(); } });
+  app.whenReady().then(async () => {
+    Menu.setApplicationMenu(null);
+    detectNvenc();
+    await startServer();
+    wire();
+    const origin = `http://127.0.0.1:${port}`;
+    const allow = (wc, perm) => wc === win?.webContents && ['media', 'display-capture', 'speaker-selection', 'fullscreen'].includes(perm);
+    session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => cb(allow(wc, perm)));
+    session.defaultSession.setPermissionCheckHandler((wc, perm) => allow(wc, perm));
+    const ws = session.fromPartition('websource');
+    ws.setPermissionRequestHandler((_w, _p, cb) => cb(false));
+    ws.setPermissionCheckHandler(() => false);
+    ws.on('will-download', (e) => e.preventDefault());
+    win = new BrowserWindow({ width: 1600, height: 950, minWidth: 1120, minHeight: 700, backgroundColor: '#14161a', title: 'Live Studio', show: !process.env.LIVESTUDIO_HIDDEN,
+      webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' } });
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (e) => e.preventDefault());
+    win.on('close', async (e) => {
+      if (quitting) return;
+      e.preventDefault();
+      if (sinks.size) {
+        const r = await dialog.showMessageBox(win, { type: 'warning', buttons: ['Stop and close', 'Keep going'], defaultId: 1, cancelId: 1, message: 'You are still streaming or recording.', detail: 'Closing stops every stream and finishes the recording file.' });
+        if (r.response !== 0) return;
+      }
+      quitting = true;
+      await Promise.all([...sinks.values()].map((s) => s.stop()));
+      app.quit();
+    });
+    win.loadURL(`${origin}/${token}/app/index.html`);
+    app.emit('studio-ready', win);
+  });
+  app.on('window-all-closed', () => app.quit());
+  app.on('before-quit', () => { quitting = true; stopRemote(); if (ndiFinder) ndiFinder.kill(); for (const id of [...nets.keys(), ...webs.keys(), ...ndis.keys()]) api.closeInput(id); });
+}
