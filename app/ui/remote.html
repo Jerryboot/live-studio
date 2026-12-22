@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Live Studio remote</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;padding:14px;background:#14161a;color:#e8eaee;font:16px/1.4 system-ui,sans-serif}
+button{font:inherit;color:inherit;background:#272b33;border:2px solid #343943;border-radius:10px;padding:16px 10px;min-height:56px;overflow-wrap:anywhere}
+.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px;margin:12px 0}.p{border-color:#2fae66}.l{border-color:#e5383f;background:#7d1f24}
+h1{font-size:18px;margin:0}h2{font-size:15px;margin:20px 0 0;color:#a0a7b4;font-weight:600}
+</style></head><body>
+<h1 id="s">Connecting</h1>
+<div class="g"><button data-c="cut">Cut</button><button data-c="auto">Transition</button><button data-c="ftb">Fade to black</button><button data-c="replay">Replay</button></div>
+<h2>Tap to preview, tap again to go live</h2><div class="g" id="i"></div>
+<h2>Overlays</h2><div class="g" id="o"></div>
+<script>
+const post=(c)=>fetch(location.pathname+'cmd',{method:'POST',body:JSON.stringify(c)}).then(tick).catch(()=>{});
+document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>post({cmd:b.dataset.c}));
+let last='';
+async function tick(){try{const t=await(await fetch(location.pathname+'state')).text();const s=JSON.parse(t);document.getElementById('s').textContent=s.live?'Streaming live':s.rec?'Recording':'Not streaming';
+if(t===last)return;last=t;
+const mk=(txt,cls,fn)=>{const b=document.createElement('button');b.textContent=txt;b.className=cls;b.onclick=fn;return b};
+document.getElementById('i').replaceChildren(...(s.inputs||[]).map(i=>mk(i.name,i.id===s.pgm?'l':i.id===s.pvw?'p':'',()=>post(i.id===s.pvw?{cmd:'auto'}:{cmd:'preview',id:i.id}))));
+document.getElementById('o').replaceChildren(...(s.overlays||[]).map((o,n)=>mk((n+1)+': '+(o.name||'empty'),o.on?'l':'',()=>post({cmd:'overlay',n}))))}
+catch{document.getElementById('s').textContent='Studio not reachable'}}
+setInterval(tick,700);tick();
+</script></body></html>
