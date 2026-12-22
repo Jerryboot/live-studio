@@ -342,19 +342,22 @@ function release(feed) {
 }
 const recs = [{ id: 'rec', feed: 'main', kind: 'file', name: 'Live Studio' }];
 let recVert = false;
-const pair = { pic: '', snd: '*' }; // what to record: '' is the live output, '*' is everything viewers hear
+const pair = { on: false, pic: '', snd: '*' }; // on: advanced recording; what to record: '' is the live output, '*' is everything viewers hear
 let pairLv = null;
-/** The saved choice, or the normal one if that input has been closed. */
-const chosen = () => ({ pic: eng.get(pair.pic) ? pair.pic : '', snd: eng.get(pair.snd) ? pair.snd : '*' });
+/** What Record saves: the live output, unless advanced recording is on. Closed inputs fall back to it too. */
+const chosen = () => (!pair.on ? { pic: '', snd: '*' } : { pic: eng.get(pair.pic) ? pair.pic : '', snd: eng.get(pair.snd) ? pair.snd : '*' });
 const recording = () => recs.some((r) => active(r.id));
 function pairChoices() {
+  const sw = check('Record one input with one sound', pair.on, (v) => { pair.on = v; panel(); });
+  sw.querySelector('input').disabled = recording(); pairLv = null;
+  if (!pair.on) return [sw];
   const c = chosen(), list = [...eng.inputs.values()], lock = recording(), named = (l) => Object.fromEntries(l.map((i) => [i.id, i.name]));
   const pics = { '': 'Live output (what viewers see)', ...named(list.filter((i) => i.id === c.pic || (i.type !== 'mic' && !isOverlayType(i) && !(i.mediaEl && !i.el)))) };
   const snds = { '*': 'Everything viewers hear', ...named(list.filter((i) => i.node || i.id === c.snd)) };
   const a = pick(pics, c.pic, (v) => { pair.pic = v; save(); panel(); }), b = pick(snds, c.snd, (v) => { pair.snd = v; save(); panel(); });
   a.disabled = b.disabled = lock; pairLv = h('i');
-  return [field('Picture', a), field('Sound', b), h('div', { class: 'lv recLv', title: 'Level of the chosen sound' }, pairLv),
-    help(lock ? 'These are locked until you stop recording.' : c.pic || c.snd !== '*' ? `Record saves ${c.pic ? '"' + eng.get(c.pic).name + '"' : 'the live output'} with ${c.snd === '*' ? 'everything viewers hear' : 'the sound of "' + eng.get(c.snd).name + '"'} in one file. It does not change what viewers see or hear.` : 'To record one input with one sound, choose them here.')];
+  return [sw, field('Picture', a), field('Sound', b), h('div', { class: 'lv recLv', title: 'Level of the chosen sound' }, pairLv),
+    help(lock ? 'These are locked until you stop recording.' : c.pic || c.snd !== '*' ? `Record saves ${c.pic ? '"' + eng.get(c.pic).name + '"' : 'the live output'} with ${c.snd === '*' ? 'everything viewers hear' : 'the sound of "' + eng.get(c.snd).name + '"'} in one file. It does not change what viewers see or hear.` : 'Choose the input to record, and the sound to go with it.')];
 }
 const goLive = guard(async () => {
   const on = dests.filter((d) => d.on);
@@ -433,11 +436,12 @@ const PANELS = {
       h('h3', {}, 'Add a destination'),
       h('div', { class: 'row' }, Object.entries(PRESETS).map(([, p]) => h('button', { onclick: () => destDialog({ ...p, id: 'd' + Date.now().toString(36), on: true, fresh: true }) }, p.name))),
       help('YouTube accepts 4K in HEVC and AV1. Facebook and Twitch get their own 1080p H.264 stream at the same time.'),
-      h('h3', {}, 'Recording'), ...pairChoices(),
+      h('h3', {}, 'Recording'), help(pair.on ? 'Advanced recording is on. Record saves what you chose under Advanced recording.' : 'Record saves the live output, exactly as viewers see and hear it.'),
       check('Also record a vertical 9:16 copy', recVert, (v) => { recVert = v; panel(); }),
       ...(recVert ? [vertPrev, help('This is the vertical picture. Video is centred, and titles are fitted to the narrow frame.'), field('Move left / right', range(eng.set.vertX, 0, 100, 1, '%', (v) => { eng.set.vertX = v; save(); }))] : []),
       help(info.recDir ? 'Saved in ' + info.recDir : ''),
       h('button', { onclick: () => studio.call('openRecordings') }, 'Open recordings folder'),
+      h('h3', {}, 'Advanced recording'), ...pairChoices(),
     ];
   },
   input() {
@@ -693,7 +697,7 @@ navigator.mediaDevices.addEventListener('devicechange', () => { for (const i of 
   const s = info.show;
   if (s) {
     Object.assign(eng.set, s.set); eng.resize(); eng.fpsReset();
-    dests = s.dests || []; Object.assign(director, s.director); Object.assign(plan, s.plan); Object.assign(listen, s.listen); Object.assign(pair, s.pair);
+    dests = s.dests || []; Object.assign(director, s.director); Object.assign(plan, s.plan); Object.assign(listen, s.listen); Object.assign(pair, s.pair, { on: false }); // Record always starts as the live output
     for (const x of s.inputs || []) if (TYPES[x.type]) { const i = makeInput(x.type, x); eng.inputs.set(i.id, i); }
     eng.pgm = eng.get(s.pgm) ? s.pgm : null; eng.pvw = eng.get(s.pvw) ? s.pvw : null;
     (s.overlays || []).forEach((id, n) => { if (eng.get(id)) eng.overlays[n].id = id; });
