@@ -7,6 +7,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { Sink } = require('./sink');
+const mkv = require('./mkv');
 
 const FFMPEG = path.join(__dirname, 'bin', 'ffmpeg.exe');
 const DATA = process.env.LIVESTUDIO_DATA || path.join(path.dirname(process.execPath), 'data');
@@ -22,6 +23,8 @@ const media = new Map(); // id -> file path
 const nets = new Map(); // id -> {url, listen}
 const webs = new Map(); // id -> BrowserWindow
 const sinks = new Map();
+const clips = new Map(); // clips being written
+let clipNo = 0;
 const headers = new Map(); // feed -> info
 
 const send = (ch, v) => { if (win && !win.isDestroyed()) win.webContents.send(ch, v); };
@@ -132,7 +135,7 @@ let remote = null, remoteState = {};
 function lanIPs() {
   return Object.values(os.networkInterfaces()).flat().filter((a) => a.family === 'IPv4' && !a.internal).map((a) => a.address);
 }
-const REMOTE_CMDS = new Set(['preview', 'take', 'cut', 'auto', 'ftb', 'overlay', 'replay', 'record']);
+const REMOTE_CMDS = new Set(['preview', 'take', 'cut', 'auto', 'ftb', 'overlay', 'replay', 'record', 'clip']);
 function startRemote() {
   if (remote) return Promise.resolve(remote.info);
   const code = crypto.randomBytes(6).toString('hex');
@@ -274,6 +277,36 @@ const api = {
   sinkStats() { return [...sinks.values()].map((s) => ({ id: s.id, bytes: s.bytes, drops: s.drops, state: s.state, queued: s.proc ? s.proc.stdin.writableLength : 0 })); },
   feedStop(feed) { headers.delete(feed); },
   startRemote, stopRemote,
+  clipStart({ info, secs }) {
+    const dir = path.join(recDir(), 'Clips');
+    fs.mkdirSync(dir, { recursive: true });
+    const stamp = new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 19).replace('T', ' ').replace(/:/g, '-');
+    let file, i = 1;
+    do { file = path.join(dir, `${stamp} Clip ${+secs}s${i > 1 ? ' (' + i + ')' : ''}.mp4`); i++; } while (fs.existsSync(file) || [...clips.values()].some((c) => c.file === file));
+    const p = spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-f', 'matroska', '-i', 'pipe:0', '-map', '0', '-c', 'copy', '-movflags', '+faststart', '-f', 'mp4', '-n', file], { windowsHide: true });
+    const c = { p, file, err: '' }, id = ++clipNo;
+    c.done = new Promise((r) => { p.on('close', r); p.on('error', (e) => { c.err = e.message; r(-1); }); });
+    p.stderr.on('data', (d) => { c.err = String(d).trim().split('\n').pop(); });
+    p.stdin.on('error', () => {});
+    p.stdin.write(mkv.header(info));
+    clips.set(id, c);
+    return id;
+  },
+  async clipData({ id, list, data }) {
+    const c = clips.get(id); if (!c) return;
+    const b = Buffer.from(data.buffer, data.byteOffset, data.byteLength); let at = 0, room = true;
+    for (const [track, ts, key, len] of list) { room = c.p.stdin.write(mkv.block(track, ts, key, b.subarray(at, at + len))); at += len; }
+    if (!room) await Promise.race([new Promise((r) => c.p.stdin.once('drain', r)), c.done]);
+  },
+  async clipEnd(id) {
+    const c = clips.get(id);
+    c.p.stdin.end();
+    const code = await c.done;
+    clips.delete(id);
+    if (code !== 0) { fs.rmSync(c.file, { force: true }); throw new Error('The clip could not be saved. ' + c.err); }
+    return path.basename(c.file);
+  },
+  openClips() { const d = path.join(recDir(), 'Clips'); fs.mkdirSync(d, { recursive: true }); return shell.openPath(d); },
   openRecordings() { fs.mkdirSync(recDir(), { recursive: true }); return shell.openPath(recDir()); },
 };
 
@@ -335,6 +368,7 @@ else {
       }
       quitting = true;
       await Promise.all([...sinks.values()].map((s) => s.stop()));
+      await Promise.race([Promise.all([...clips.values()].map((c) => c.done)), new Promise((r) => setTimeout(r, 10000))]);
       app.quit();
     });
     win.loadURL(`${origin}/${token}/app/index.html`);
