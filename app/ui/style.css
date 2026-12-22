@@ -57,8 +57,8 @@ main { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 
 .strip { display: grid; grid-template-columns: 1fr auto; gap: 3px 8px; align-items: center; }
 .strip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .strip button { padding: 2px 8px; font-size: 12px; }
-.strip .lv { grid-column: 1 / -1; height: 6px; background: #0c0e11; border-radius: 3px; overflow: hidden; }
-.strip .lv i { display: block; height: 100%; width: 100%; transform-origin: left; transform: scaleX(0); background: linear-gradient(90deg, #2fae66 65%, #e0b23c 85%, #e5383f 97%); }
+.strip .lv, .recLv { grid-column: 1 / -1; height: 6px; background: #0c0e11; border-radius: 3px; overflow: hidden; }
+.strip .lv i, .recLv i { display: block; height: 100%; width: 100%; transform-origin: left; transform: scaleX(0); background: linear-gradient(90deg, #2fae66 65%, #e0b23c 85%, #e5383f 97%); }
 .strip input { grid-column: 1 / -1; }
 
 aside { background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
@@ -120,3 +120,4 @@ dialog h2 { font-size: 17px; margin-bottom: 12px; }
 .setName { font-size: 15px; margin-bottom: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .subs { display: flex; gap: 4px; margin-bottom: 14px; background: #14161a; border-radius: 8px; padding: 4px; } .subs button { flex: 1; background: none; border: 0; padding: 7px 4px; color: var(--dim); } .subs button[aria-selected=true] { background: var(--raise); color: var(--text); font-weight: 600; }
 .vertPrev { display: block; width: 180px; aspect-ratio: 9/16; margin: 6px 0 8px; border-radius: 8px; border: 1px solid var(--line); background: #000; }
+.recLv { margin: 0 0 8px; }

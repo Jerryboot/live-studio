@@ -65,7 +65,7 @@ let saveT;
 function save() {
   clearTimeout(saveT);
   saveT = setTimeout(() => studio.call('saveShow', { v: 1, set: eng.set, inputs: [...eng.inputs.values()].map(saveInput), pgm: eng.pgm, pvw: eng.pvw,
-    overlays: eng.overlays.map((o) => o.id), dests, listen, director: { ...director }, plan: { on: plan.on, gb: plan.gb, hours: plan.hours } }).catch((e) => toast('Could not save: ' + clean(e))), 400);
+    overlays: eng.overlays.map((o) => o.id), dests, listen, pair, director: { ...director }, plan: { on: plan.on, gb: plan.gb, hours: plan.hours } }).catch((e) => toast('Could not save: ' + clean(e))), 400);
 }
 
 // ---------- inputs ----------
@@ -93,6 +93,7 @@ const loops = (x, i, seen = new Set()) => x === i || (!seen.has(x) && (seen.add(
 async function remove(i) {
   if (!eng.inputs.has(i.id)) return;
   if (onAir(i.id)) return toast(`"${i.name}" is on air. Take it off air first, then close it.`);
+  if (eng.pair && (eng.shown([eng.pair.pic]).has(i.id) || eng.pair.snd === i.id)) return toast(`"${i.name}" is being recorded. Stop recording first, then close it.`);
   const copy = structuredClone(saveInput(i)), at = [...eng.inputs.keys()].indexOf(i.id), pvw = eng.pvw === i.id, ov = eng.overlays.map((o) => o.id === i.id);
   if (i.run) eng.stopReplay(i);
   eng.detach(i); eng.inputs.delete(i.id);
@@ -341,6 +342,20 @@ function release(feed) {
 }
 const recs = [{ id: 'rec', feed: 'main', kind: 'file', name: 'Live Studio' }];
 let recVert = false;
+const pair = { pic: '', snd: '*' }; // what to record: '' is the live output, '*' is everything viewers hear
+let pairLv = null;
+/** The saved choice, or the normal one if that input has been closed. */
+const chosen = () => ({ pic: eng.get(pair.pic) ? pair.pic : '', snd: eng.get(pair.snd) ? pair.snd : '*' });
+const recording = () => recs.some((r) => active(r.id));
+function pairChoices() {
+  const c = chosen(), list = [...eng.inputs.values()], lock = recording(), named = (l) => Object.fromEntries(l.map((i) => [i.id, i.name]));
+  const pics = { '': 'Live output (what viewers see)', ...named(list.filter((i) => i.id === c.pic || (i.type !== 'mic' && !isOverlayType(i) && !(i.mediaEl && !i.el)))) };
+  const snds = { '*': 'Everything viewers hear', ...named(list.filter((i) => i.node || i.id === c.snd)) };
+  const a = pick(pics, c.pic, (v) => { pair.pic = v; save(); panel(); }), b = pick(snds, c.snd, (v) => { pair.snd = v; save(); panel(); });
+  a.disabled = b.disabled = lock; pairLv = h('i');
+  return [field('Picture', a), field('Sound', b), h('div', { class: 'lv recLv', title: 'Level of the chosen sound' }, pairLv),
+    help(lock ? 'These are locked until you stop recording.' : c.pic || c.snd !== '*' ? `Record saves ${c.pic ? '"' + eng.get(c.pic).name + '"' : 'the live output'} with ${c.snd === '*' ? 'everything viewers hear' : 'the sound of "' + eng.get(c.snd).name + '"'} in one file. It does not change what viewers see or hear.` : 'To record one input with one sound, choose them here.')];
+}
 const goLive = guard(async () => {
   const on = dests.filter((d) => d.on);
   if (anyLive()) { await Promise.all(dests.filter((d) => active(d.id)).map((d) => studio.call('stopSink', d.id))); return; }
@@ -353,8 +368,21 @@ const goLive = guard(async () => {
 });
 const PRESETS_NEED_KEY = (d) => /youtube|facebook|twitch/.test(d.url);
 const record = guard(async () => {
-  if (recs.some((r) => active(r.id))) await Promise.all(recs.filter((r) => active(r.id)).map((r) => studio.call('stopSink', r.id)));
-  else { await start(recs[0]); if (recVert) { recs[1] = { id: 'rec-v', feed: 'vertical', kind: 'file', name: 'Live Studio vertical' }; await start(recs[1]); } }
+  if (recording()) await Promise.all(recs.filter((r) => active(r.id)).map((r) => studio.call('stopSink', r.id)));
+  else {
+    const c = chosen(), own = !!c.pic || c.snd !== '*', src = [c.pic, c.snd].map(eng.get).filter(Boolean);
+    if (c.snd !== '*' && !eng.get(c.snd).node) throw new Error(`"${eng.get(c.snd).name}" has no sound right now. Connect it, or choose another sound.`);
+    const name = 'Live Studio' + (c.pic ? ' ' + eng.get(c.pic).name : '');
+    recs[0] = { id: 'rec', feed: own ? 'pair' : 'main', kind: 'file', name };
+    recs[1] = { id: 'rec-v', feed: own ? 'pair-v' : 'vertical', kind: 'file', name: name + ' vertical' };
+    if (own) {
+      // A stopped video would record as a still picture without sound.
+      for (const i of src) if (waiting(i)) { if (i.mediaEl.ended) i.mediaEl.currentTime = 0; await i.mediaEl.play().catch(() => {}); }
+      eng.startPair(c.pic, c.snd);
+    }
+    try { await start(recs[0]); } catch (e) { eng.stopPair(); throw e; }
+    if (recVert) await start(recs[1]);
+  }
   all();
 });
 studio.on('sink', (s) => {
@@ -405,7 +433,7 @@ const PANELS = {
       h('h3', {}, 'Add a destination'),
       h('div', { class: 'row' }, Object.entries(PRESETS).map(([, p]) => h('button', { onclick: () => destDialog({ ...p, id: 'd' + Date.now().toString(36), on: true, fresh: true }) }, p.name))),
       help('YouTube accepts 4K in HEVC and AV1. Facebook and Twitch get their own 1080p H.264 stream at the same time.'),
-      h('h3', {}, 'Recording'),
+      h('h3', {}, 'Recording'), ...pairChoices(),
       check('Also record a vertical 9:16 copy', recVert, (v) => { recVert = v; panel(); }),
       ...(recVert ? [vertPrev, help('This is the vertical picture. Video is centred, and titles are fitted to the narrow frame.'), field('Move left / right', range(eng.set.vertX, 0, 100, 1, '%', (v) => { eng.set.vertX = v; save(); }))] : []),
       help(info.recDir ? 'Saved in ' + info.recDir : ''),
@@ -606,10 +634,11 @@ function paint() {
   requestAnimationFrame(paint);
   for (const i of eng.inputs.values()) if (i.node) { const b = lvEls.get(i.id); if (b) b.style.transform = `scaleX(${Math.max(0, 1 + i.node.lvl / 60)})`; }
   const m = lvEls.get('*'); if (m) m.style.transform = `scaleX(${Math.max(0, 1 + eng.level(eng.meter) / 60)})`;
+  if (tab === 'live' && pairLv) { const s = eng.get(chosen().snd); pairLv.style.transform = `scaleX(${Math.max(0, 1 + (s ? s.node?.lvl ?? -90 : eng.level(eng.meter)) / 60)})`; }
   if (++thumbN % 6) return;
   const now = eng.now();
   if (tab === 'input' && sub === 'layers') paintLayers();
-  if (tab === 'live' && recVert) eng.render(eng.now(), vertPrev.getContext('2d'), 270, 480, false);
+  if (tab === 'live' && recVert) { const c = vertPrev.getContext('2d'), id = chosen().pic; if (id) eng.drawPic(c, 270, 480, id); else eng.render(now, c, 270, 480, false); }
   for (const [id, cv] of tileCv) { const c = cv.getContext('2d'); c.fillStyle = '#000'; c.fillRect(0, 0, 240, 135); drawInput(c, eng.get(id), 240, 135, eng.get, now); }
 }
 // Not tied to drawing, so levels and the auto director keep working while minimised.
@@ -664,7 +693,7 @@ navigator.mediaDevices.addEventListener('devicechange', () => { for (const i of 
   const s = info.show;
   if (s) {
     Object.assign(eng.set, s.set); eng.resize(); eng.fpsReset();
-    dests = s.dests || []; Object.assign(director, s.director); Object.assign(plan, s.plan); Object.assign(listen, s.listen);
+    dests = s.dests || []; Object.assign(director, s.director); Object.assign(plan, s.plan); Object.assign(listen, s.listen); Object.assign(pair, s.pair);
     for (const x of s.inputs || []) if (TYPES[x.type]) { const i = makeInput(x.type, x); eng.inputs.set(i.id, i); }
     eng.pgm = eng.get(s.pgm) ? s.pgm : null; eng.pvw = eng.get(s.pvw) ? s.pvw : null;
     (s.overlays || []).forEach((id, n) => { if (eng.get(id)) eng.overlays[n].id = id; });

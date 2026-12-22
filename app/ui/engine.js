@@ -33,7 +33,8 @@ export class Engine extends EventTarget {
     this.clock.onmessage = () => this.tick();
   }
   emit(name, detail) { this.dispatchEvent(new CustomEvent(name, { detail })); }
-  get busy() { return this.feeds.has('main') || this.feeds.has('compat') || this.feeds.has('vertical'); }
+  get shared() { return ['main', 'compat', 'vertical'].some((n) => this.feeds.has(n)); }
+  get busy() { return this.shared || !!this.pair; }
   resize() {
     const h = +this.set.res;
     this.canvas.width = h * 16 / 9; this.canvas.height = h;
@@ -203,7 +204,7 @@ export class Engine extends EventTarget {
     }
     head.connect(n.delay).connect(n.an);
     n.delay.connect(n.gain).connect(this.bus);
-    i.node = n; this.mix();
+    i.node = n; this.linkPair(); this.mix();
   }
   detach(i) { if (i.node) { i.node.src.disconnect(); i.node.delay.disconnect(); i.node.gain.disconnect(); i.node = null; } }
   /** These inputs plus everything visible inside them. */
@@ -221,12 +222,72 @@ export class Engine extends EventTarget {
       i.node.gain.gain.setTargetAtTime(i.audio.mute ? 0 : (i.audio.vol / 100) ** 2, this.ac.currentTime, 0.04);
       i.node.delay.delayTime.value = i.audio.delay / 1000;
     }
+    const s = this.pair && this.get(this.pair.snd);
+    if (s) this.pair.tap.gain.setTargetAtTime((s.audio.vol / 100) ** 2, this.ac.currentTime, 0.04);
   }
   level(an) {
     const b = this.lb ||= new Float32Array(1024);
     an.getFloatTimeDomainData(b);
     let s = 0; for (const v of b) s += v * v;
     return Math.max(-90, 10 * Math.log10(s / b.length + 1e-9));
+  }
+
+  // ---------- one input recorded with one chosen sound ----------
+  /** pic: input id, or '' for the live output. snd: input id, or '*' for everything viewers hear. */
+  startPair(pic, snd) {
+    if (this.pair) return;
+    const ac = this.ac, p = (this.pair = { pic, snd, tap: ac.createGain(), off: null, desc: null, from: null });
+    const lim = ac.createDynamicsCompressor();
+    Object.entries({ threshold: -3, knee: 2, ratio: 20, attack: 0.002, release: 0.15 }).forEach(([k, v]) => { lim[k].value = v; });
+    p.dest = new MediaStreamAudioDestinationNode(ac, { channelCount: 2 });
+    p.hush = ac.createConstantSource(); p.hush.offset.value = 0; p.hush.connect(lim); p.hush.start();
+    p.tap.connect(lim).connect(p.dest);
+    this.linkPair(); this.mix();
+    p.enc = new AudioEncoder({
+      error: (e) => this.fail('recording sound', e),
+      output: (c, m) => {
+        const d = m?.decoderConfig?.description, feeds = [...this.feeds.values()].filter((f) => f.spec.pair);
+        if (d) { p.desc = bytes(d); feeds.forEach((f) => f.announce()); }
+        const b = new Uint8Array(c.byteLength); c.copyTo(b);
+        for (const f of feeds) studio.chunk(f.name, 2, Math.max(0, c.timestamp + p.off), true, b);
+      },
+    });
+    p.enc.configure({ codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: this.set.audioK * 1000 });
+    (async () => {
+      const rd = new MediaStreamTrackProcessor({ track: p.dest.stream.getAudioTracks()[0] }).readable.getReader();
+      for (;;) {
+        const { value, done } = await rd.read();
+        if (done) return;
+        if (p.enc.state === 'configured') {
+          const off = this.now() * 1000 - value.timestamp;
+          if (p.off === null || Math.abs(off - p.off) > 90000) p.off = off;
+          try { p.enc.encode(value); } catch (e) { this.fail('recording sound', e); }
+        }
+        value.close();
+      }
+    })();
+  }
+  /** Connects the chosen sound. Runs again when that input reconnects. */
+  linkPair() {
+    const p = this.pair; if (!p) return;
+    const from = p.snd === '*' ? this.bus : this.get(p.snd)?.node?.delay;
+    if (from === p.from) return;
+    try { p.from?.disconnect(p.tap); } catch { /* that input was already disconnected */ }
+    // Taken before the Sound on/off switch, so a sound can be recorded without viewers hearing it.
+    p.from = from; from?.connect(p.tap);
+  }
+  stopPair() {
+    const p = this.pair; if (!p) return;
+    this.pair = null;
+    try { p.from?.disconnect(p.tap); } catch { /* already gone */ }
+    p.hush.stop(); p.dest.stream.getTracks().forEach((t) => t.stop());
+    if (p.enc.state !== 'closed') p.enc.close();
+  }
+  /** Draws one input on its own, filling the frame. */
+  drawPic(c, W, H, id) {
+    vertical.x = +this.set.vertX;
+    c.globalAlpha = 1; c.fillStyle = '#000'; c.fillRect(0, 0, W, H);
+    drawInput(c, this.get(id), W, H, this.get, this.now());
   }
 
   // ---------- encoding ----------
@@ -241,7 +302,7 @@ export class Engine extends EventTarget {
         const d = m?.decoderConfig?.description;
         if (d) { this.audioDesc = bytes(d); for (const f of this.feeds.values()) f.announce(); }
         const b = new Uint8Array(c.byteLength); c.copyTo(b);
-        if (this.busy) studio.chunk('*', 2, Math.max(0, c.timestamp + this.audioOff), true, b);
+        if (this.shared) studio.chunk('*', 2, Math.max(0, c.timestamp + this.audioOff), true, b);
       },
     });
     this.aenc.configure({ codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: this.set.audioK * 1000 });
@@ -249,7 +310,9 @@ export class Engine extends EventTarget {
   feedSpec(name) {
     const s = this.set, H = +s.res, fps = +s.fps;
     if (name === 'main') return { codec: s.codec, w: H * 16 / 9, h: H, fps, step: 1, cap: s.cap, keySec: 4 };
+    if (name === 'pair') return { codec: s.codec, w: H * 16 / 9, h: H, fps, step: 1, cap: s.cap, keySec: 4, pair: true };
     const step = fps > 30 ? 2 : 1;
+    if (name === 'pair-v') return { ...this.feedSpec('vertical'), pair: true };
     if (name === 'compat') return { codec: 'h264', w: 1920, h: 1080, fps: fps / step, step, cap: s.compatCap, keySec: 2 };
     if (name === 'vertical') return { codec: 'h264', w: 1080, h: 1920, fps: fps / step, step, cap: s.vertCap, keySec: 2 };
     return { codec: 'h264', w: 1920, h: 1080, fps: fps / step, step, cap: 12, keySec: 1, local: true };
@@ -259,7 +322,7 @@ export class Engine extends EventTarget {
     const f = new Feed(this, name, this.feedSpec(name));
     this.feeds.set(name, f);
     try { await f.open(); } catch (e) { this.feeds.delete(name); throw e; }
-    if (!f.spec.local) { this.startAudio(); f.announce(); }
+    if (!f.spec.local) { if (!f.spec.pair) this.startAudio(); f.announce(); }
     return f;
   }
   stopFeed(name) {
@@ -267,7 +330,8 @@ export class Engine extends EventTarget {
     if (!f) return;
     this.feeds.delete(name); f.close();
     if (!f.spec.local) studio.call('feedStop', name);
-    if (!this.busy && this.aenc) { this.aenc.close(); this.aenc = null; }
+    if (![...this.feeds.values()].some((x) => x.spec.pair)) this.stopPair();
+    if (!this.shared && this.aenc) { this.aenc.close(); this.aenc = null; }
   }
   encode(idx, fps) { for (const f of this.feeds.values()) if (idx % f.spec.step === 0) f.push(idx, Math.round(idx * 1e6 / fps)); }
 
@@ -359,7 +423,7 @@ class Feed {
   constructor(eng, name, spec) {
     Object.assign(this, { eng, name, spec, full: 0, ring: [], sentBits: 0, factor: 1, wantKey: true, lastKey: -1e9, skipped: 0, qNow: 0, rate: 0, win: [] });
     this.c = CODECS[spec.codec];
-    if (name !== 'main') { this.cv = new OffscreenCanvas(spec.w, spec.h); this.cx = this.cv.getContext('2d', { alpha: false }); }
+    if (name !== 'main' && !(name === 'pair' && !eng.pair.pic)) { this.cv = new OffscreenCanvas(spec.w, spec.h); this.cx = this.cv.getContext('2d', { alpha: false }); }
   }
   async open() {
     const s = this.spec;
@@ -390,7 +454,8 @@ class Feed {
     let src = this.eng.canvas;
     if (this.cv) {
       this.cx.imageSmoothingQuality = 'high';
-      if (this.name === 'vertical') this.eng.render(this.eng.at, this.cx, s.w, s.h, false);
+      if (s.pair && this.eng.pair?.pic) this.eng.drawPic(this.cx, s.w, s.h, this.eng.pair.pic);
+      else if (s.h > s.w) this.eng.render(this.eng.at, this.cx, s.w, s.h, false);
       else this.cx.drawImage(src, 0, 0, s.w, s.h);
       src = this.cv;
     }
@@ -431,10 +496,11 @@ class Feed {
     studio.chunk(this.name, 1, c.timestamp, c.type === 'key', b, this.capBps);
   }
   announce() {
-    if (this.sent || !this.desc || !this.eng.audioDesc || this.spec.local) return;
+    const sound = this.spec.pair ? this.eng.pair?.desc : this.eng.audioDesc;
+    if (this.sent || !this.desc || !sound || this.spec.local) return;
     this.sent = true;
     const s = this.spec;
-    studio.header(this.name, { codec: s.codec, width: s.w, height: s.h, fps: s.fps, videoDesc: this.desc, audioDesc: this.eng.audioDesc, sampleRate: 48000, channels: 2 });
+    studio.header(this.name, { codec: s.codec, width: s.w, height: s.h, fps: s.fps, videoDesc: this.desc, audioDesc: sound, sampleRate: 48000, channels: 2 });
   }
   close() { if (this.enc && this.enc.state !== 'closed') this.enc.close(); this.ring = []; }
 }
