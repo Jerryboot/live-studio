@@ -1,0 +1,40 @@
+name: Build test version
+# Puts the app together from this code plus the official Electron and FFmpeg downloads,
+# checks every file against files.sha256, and attaches the zip to the release.
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/release.yml']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o /tmp/electron.zip https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-win32-x64.zip
+          curl -fsSL --retry 3 -o /tmp/ffmpeg.zip https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip
+          mkdir -p out/LiveStudio /tmp/ff
+          unzip -q /tmp/electron.zip -d out/LiveStudio
+          mv out/LiveStudio/electron.exe out/LiveStudio/LiveStudio.exe
+          cp -r app out/LiveStudio/resources/app
+          unzip -q -j /tmp/ffmpeg.zip '*/bin/ffmpeg.exe' '*/bin/ffprobe.exe' -d /tmp/ff
+          cp /tmp/ff/ffmpeg.exe /tmp/ff/ffprobe.exe out/LiveStudio/resources/app/bin/
+          perl -pe 's/\n/\r\n/' README.md > out/LiveStudio/README.txt
+      - name: Check every file
+        run: |
+          set -euo pipefail
+          cd out/LiveStudio
+          sha256sum -c --quiet ../../files.sha256
+          diff <(cut -c67- ../../files.sha256 | sort) <(find . -type f -printf '%P\n' | sort)
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd out && zip -q -r -9 ../LiveStudio-1.0.0-test.zip LiveStudio && cd ..
+          gh release upload v1.0.0-test LiveStudio-1.0.0-test.zip --clobber
