@@ -1,5 +1,6 @@
 // Engine: frame clock, transitions, audio mixer, encoders, data control, replay.
 import { drawInput, isOverlayType, insideOf, vertical } from './inputs.js';
+import { Follower } from './follow.js';
 
 const { studio } = window;
 export const CODECS = {
@@ -17,7 +18,7 @@ export class Engine extends EventTarget {
     this.trans = null; // {from,to,start,dur,type,t}
     this.ftb = 0; this.ftbTarget = 0;
     this.overlays = [null, null, null, null].map(() => ({ id: '', on: false, a: 0 }));
-    this.set = { res: 2160, fps: 30, codec: 'hevc', quality: 'balanced', cap: 14, compatCap: 4.5, vertCap: 4.5, vertX: 50, audioK: 160, transType: 'fade', transMs: 500, hold: 10, clips: true, replay: true };
+    this.set = { res: 2160, fps: 30, codec: 'hevc', quality: 'balanced', cap: 14, compatCap: 4.5, vertCap: 4.5, vertX: 50, follow: true, audioK: 160, transType: 'fade', transMs: 500, hold: 10, clips: true, replay: true };
     this.feeds = new Map();
     this.canvas = document.createElement('canvas');
     this.ctx = this.canvas.getContext('2d', { alpha: false, desynchronized: true });
@@ -25,6 +26,7 @@ export class Engine extends EventTarget {
     this.pctx = this.pcanvas.getContext('2d', { alpha: false });
     this.get = (id) => this.inputs.get(id);
     this.stats = { frames: 0, late: 0, ms: 0, fps: 0 };
+    this.follower = new Follower(this);
     this.resize();
     this.audio();
     this.t0 = performance.now(); this.idx = -1;
@@ -49,7 +51,7 @@ export class Engine extends EventTarget {
     if (this.idx >= 0 && this.feedCount && due - this.idx > 1) this.stats.late += due - this.idx - 1;
     this.idx = due;
     const t = performance.now();
-    this.at = now; this.render(now);
+    this.at = now; this.follower.tick(now); this.render(now);
     this.encode(due, fps);
     if (due % 2 === 0) this.preview(now);
     this.stats.frames++;

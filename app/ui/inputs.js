@@ -275,7 +275,7 @@ export function webFrame(i, f) {
 }
 
 // ---------- drawing ----------
-function dims(i) {
+export function dims(i) {
   const e = i.el;
   if (!e) return null;
   if (e.tagName === 'VIDEO') return e.readyState >= 2 && e.videoWidth ? [e.videoWidth, e.videoHeight] : null;
@@ -353,6 +353,13 @@ function tallBox(x, y, size, W, H) {
   const w = Math.min(0.92, size / 100 * 1.6) * W, h = w * 9 / 16, m = 0.04 * W, f = (v) => Math.min(1, Math.max(0, size >= 100 ? 0.5 : v / (100 - size)));
   return [m + f(x) * (W - 2 * m - w), m + f(y) * (H - 2 * m - h), w, h];
 }
+/** Moves the picture inside a part of a vertical scene, so the followed person stays in it. */
+function slotShift(i, wide, w2) {
+  const d = i.cam !== undefined && dims(i); if (!d) return 0;
+  const L = i.look, s = (L.fit === 'cover' ? Math.max(1920 / d[0], 1080 / d[1]) : Math.min(1920 / d[0], 1080 / d[1])) * L.zoom / 100;
+  const at = 0.5 + L.x / 100 + ((L.flip ? 1 - i.cam : i.cam) - 0.5) * d[0] * s / 1920, m = Math.max(0, wide - w2) / 2;
+  return Math.max(-m, Math.min(m, (0.5 - at) * wide));
+}
 const drawing = []; // guards against an input that ends up inside itself
 export function drawInput(c, i, W, H, get, now, depth = 0, prog = 1) {
   if (!i || depth > 3 || drawing.includes(i)) return;
@@ -381,7 +388,7 @@ function drawBase(c, i, W, H, get, now, depth, prog) {
       c.beginPath(); c.roundRect(X, Y, w2, h2, full ? 0 : W * 0.005); c.clip();
       // Slots are filled edge to edge, so scale the child up and centre it.
       const [cw, chh] = V && !full ? [1920, 1080] : [W, H], s = Math.max(w2 / cw, h2 / chh);
-      c.translate(X + (w2 - cw * s) / 2, Y + (h2 - chh * s) / 2);
+      c.translate(X + (w2 - cw * s) / 2 + (V && !full ? slotShift(ch, cw * s, w2) : 0), Y + (h2 - chh * s) / 2);
       c.scale(s, s);
       drawInput(c, ch, cw, chh, get, now, depth + 1);
       c.restore();
@@ -393,8 +400,10 @@ function drawBase(c, i, W, H, get, now, depth, prog) {
       const s = (V || L.fit === 'cover' ? Math.max(W / w, H / h) : Math.min(W / w, H / h)) * L.zoom / 100;
       const m = c.getTransform(); // how many real pixels the picture will cover
       const src = i.key.on || isGraded(L, i.grade) ? process(i.el, w, h, Math.ceil(w * s * Math.hypot(m.a, m.b)), L, i.key, i.grade) : i.el;
-      const side = V ? (50 - vertical.x) / 100 * Math.max(0, w * s - W) : 0;
-      c.translate(W / 2 + side + L.x / 100 * (V ? H * 16 / 9 : W), H / 2 + L.y / 100 * H);
+      const spare = Math.max(0, w * s - W), side = V ? (50 - vertical.x) / 100 * spare : 0;
+      // i.cam is where the followed person is. It never shows past the edge of the picture.
+      const X = V && i.cam !== undefined && spare ? Math.max(-spare / 2, Math.min(spare / 2, (0.5 - (L.flip ? 1 - i.cam : i.cam)) * w * s)) : side + L.x / 100 * (V ? H * 16 / 9 : W);
+      c.translate(W / 2 + X, H / 2 + L.y / 100 * H);
       if (L.flip) c.scale(-1, 1);
       c.imageSmoothingQuality = 'high';
       c.drawImage(src, -w * s / 2, -h * s / 2, w * s, h * s);

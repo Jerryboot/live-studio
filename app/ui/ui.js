@@ -1,5 +1,5 @@
 import { Engine, CODECS, TRANSITIONS } from './engine.js';
-import { TYPES, LAYOUTS, makeInput, saveInput, openInput, closeInput, drawInput, webFrame, isOverlayType, insideOf, switchLayer, layerXY, LAYER_POS } from './inputs.js';
+import { TYPES, LAYOUTS, makeInput, saveInput, openInput, closeInput, drawInput, webFrame, isOverlayType, insideOf, switchLayer, layerXY, LAYER_POS, dims } from './inputs.js';
 import { prepareLuts, GRADE, LUTS, LUT_GROUPS, addCube, hasLut, lutLabel, process } from './grade.js';
 
 import { THIRDS, CATEGORIES, ANIMATIONS, applyStyle, upgradeTitle, drawThird } from './lowerthirds.js';
@@ -9,6 +9,23 @@ const $ = (id) => document.getElementById(id);
 const eng = new Engine();
 let openLayer = -1;
 const vertPrev = h('canvas', { class: 'vertPrev', width: 270, height: 480 });
+const whoPrev = h('canvas', { class: 'whoPrev', width: 480, height: 270, title: 'Click a person to follow them', onclick(e) {
+  const r = whoPrev.getBoundingClientRect(), i = whoPic(), b = whoBox(i); if (!b) return;
+  const x = ((e.clientX - r.left) / r.width * 480 - b[0]) / b[2], y = ((e.clientY - r.top) / r.height * 270 - b[1]) / b[3];
+  if (!eng.follower.pick(i, x, y)) toast('Click on a face with a box around it.');
+} });
+const whoText = h('p', { class: 'help' }), whoAuto = h('button', { hidden: true, onclick: () => eng.follower.pick(whoPic()) }, 'Follow the main person');
+/** The picture being followed: the first one on air. */
+const whoPic = () => (eng.set.follow ? [...eng.follower.targets()].find(([, live]) => live)?.[0] : null);
+const whoBox = (i) => { const d = i && dims(i); if (!d) return null; const s = Math.min(480 / d[0], 270 / d[1]); return [(480 - d[0] * s) / 2, (270 - d[1] * s) / 2, d[0] * s, d[1] * s]; };
+function paintWho() {
+  const i = whoPic(), b = whoBox(i), f = i?.fol, c = whoPrev.getContext('2d'), err = eng.follower.error;
+  whoPrev.hidden = !b || !!err; whoAuto.hidden = !f?.lock;
+  whoText.textContent = err ? err + ', so the vertical picture stays where you set it.' : !b ? 'The live picture has no video to follow.' : f?.lock ? 'Following the person you chose.' : f?.people.length ? 'Following the main person. Click another face to follow them instead.' : 'Nobody found. The picture rests where you set it below.';
+  if (whoPrev.hidden) return;
+  c.fillStyle = '#000'; c.fillRect(0, 0, 480, 270); c.drawImage(i.el, ...b);
+  for (const p of f?.people || []) { c.lineWidth = 3; c.strokeStyle = p === (f.lock || f.cur) ? '#4c8dff' : '#fff'; c.strokeRect(b[0] + (p.x - p.w / 2) * b[2], b[1] + (p.y - p.h / 2) * b[3], p.w * b[2], p.h * b[3]); }
+}
 const layPrev = h('canvas', { class: 'layPrev', width: 640, height: 360 });
 function paintLayers() { const c = layPrev.getContext('2d'); c.fillStyle = '#000'; c.fillRect(0, 0, 640, 360); drawInput(c, eng.get(sel), 640, 360, eng.get, eng.now()); return layPrev; }
 let tab = 'live', sel = null, dests = [], info = {}, keys = {}, remote = null;
@@ -457,9 +474,14 @@ const PANELS = {
       help('Your show keeps running and Live Studio reconnects by itself. Each platform also has its own limit. On YouTube, turn off Auto-stop for the stream. On Twitch, turn on Disconnect Protection, which allows 90 seconds. Facebook allows 2 to 3 minutes.'),
       h('h3', {}, 'Recording'), help(pair.on ? 'Advanced recording is on. Record saves what you chose under Advanced recording.' : 'Record saves the live output, exactly as viewers see and hear it.'),
       check('Also record a vertical 9:16 copy', recVert, (v) => { recVert = v; panel(); }),
-      ...(recVert ? [vertPrev, help('This is the vertical picture. Video is centred, and titles are fitted to the narrow frame.'), field('Move left / right', range(eng.set.vertX, 0, 100, 1, '%', (v) => { eng.set.vertX = v; save(); }))] : []),
       help(info.recDir ? 'Saved in ' + info.recDir : ''),
       h('button', { onclick: () => studio.call('openRecordings') }, 'Open recordings folder'),
+      h('h3', {}, 'Vertical picture'),
+      help('Used for vertical recordings, vertical streams and clips. Titles are fitted to the narrow frame.'),
+      vertPrev,
+      check('Follow the person', eng.set.follow, (v) => { eng.set.follow = v; save(); panel(); }),
+      ...(eng.set.follow ? [whoPrev, whoText, whoAuto] : []),
+      field(eng.set.follow ? 'When nobody is found' : 'Move left / right', range(eng.set.vertX, 0, 100, 1, '%', (v) => { eng.set.vertX = v; save(); })),
       h('h3', {}, 'Clips'),
       check('Keep the last 2 minutes ready to save', eng.set.clips, (v) => { eng.set.clips = v; syncClips(); save(); }),
       help('After a great moment, press a length beside "Save clip" at the top. It saves a vertical 9:16 video with sound, even if you are not streaming or recording. Turn this off if the PC is struggling.'),
@@ -665,7 +687,8 @@ function paint() {
   if (++thumbN % 6) return;
   const now = eng.now();
   if (tab === 'input' && sub === 'layers') paintLayers();
-  if (tab === 'live' && recVert) { const c = vertPrev.getContext('2d'), id = chosen().pic; if (id) eng.drawPic(c, 270, 480, id); else eng.render(now, c, 270, 480, false); }
+  eng.follower.watching = tab === 'live';
+  if (tab === 'live') { if (eng.set.follow) paintWho(); const c = vertPrev.getContext('2d'), id = chosen().pic; if (id) eng.drawPic(c, 270, 480, id); else eng.render(now, c, 270, 480, false); }
   for (const [id, cv] of tileCv) { const c = cv.getContext('2d'); c.fillStyle = '#000'; c.fillRect(0, 0, 240, 135); drawInput(c, eng.get(id), 240, 135, eng.get, now); }
 }
 // Not tied to drawing, so levels and the auto director keep working while minimised.

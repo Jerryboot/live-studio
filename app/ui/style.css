@@ -122,3 +122,4 @@ dialog h2 { font-size: 17px; margin-bottom: 12px; }
 .vertPrev { display: block; width: 180px; aspect-ratio: 9/16; margin: 6px 0 8px; border-radius: 8px; border: 1px solid var(--line); background: #000; }
 .recLv { margin: 0 0 8px; }
 .clips { display: flex; align-items: center; gap: 4px; margin-left: 6px; color: var(--dim); white-space: nowrap; } .clips span { margin-right: 4px; } .clips button { padding: 7px 8px; } .clips[hidden] { display: none; }
+.whoPrev { display: block; width: 100%; aspect-ratio: 16/9; margin: 6px 0; border-radius: 8px; border: 1px solid var(--line); background: #000; cursor: pointer; } .whoPrev[hidden] { display: none; }
