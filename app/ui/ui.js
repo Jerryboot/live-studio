@@ -47,7 +47,8 @@ function timeline(box, get, locked) {
   const text = (t) => { const m = el(); if (m) time.textContent = locked ? `${clock(m.duration - t)} left` : `${clock(t)} / ${clock(m.duration)}`; };
   const show = () => {
     const m = el(); box.classList.toggle('none', !m); if (!m) return;
-    const off = !!locked || (box.id === 'pvw-tl' && onAir(get().id)), idle = m.paused || m.ended;
+    const both = eng.pvw === eng.pgm; box.classList.toggle('hot', !locked && box.id === 'pvw-tl' && both);
+    const off = !!locked || (box.id === 'pvw-tl' && onAir(get().id) && !both), idle = m.paused || m.ended;
     play.hidden = !!locked; play.disabled = bar.disabled = off; play.textContent = idle ? '▶' : '❚❚';
     play.title = off ? 'This video is live. Use its Settings to move it.' : idle ? 'Play' : 'Pause'; play.setAttribute('aria-label', play.title);
     bar.max = m.duration; if (!held && !m.seeking) { bar.value = m.currentTime; text(m.currentTime); }
@@ -160,6 +161,13 @@ async function remove(i) {
 let sub = 'main'; // section open inside an input's settings
 function select(id, to = 'main') { sel = id; tab = 'input'; sub = to; panel(); $('panel').scrollTop = 0; }
 const layersOn = (i) => i.layers.filter((l) => l.on && eng.inputs.has(l.input)).length;
+/** Double-click: take an input live, or show the live one in Preview as well. */
+function pressed(id) {
+  if (id !== eng.pgm) eng.take(id); else if (!eng.trans) { eng.pvw = id; names_(); save(); }
+  all();
+}
+/** Runs a switch, or says why there is nothing to switch to. */
+function swap(go) { if (eng.pvw && eng.pvw === eng.pgm && !eng.trans) toast('Preview is showing the live input. Click another input to choose what goes live next.'); else go(); }
 function preview(id) { const i = eng.get(id); if (!i || eng.trans) return; if (id === eng.pgm) return; eng.pvw = id; all(); save(); }
 
 const syncReplay = guard(async () => {
@@ -355,7 +363,7 @@ function tiles() {
     let cv = tileCv.get(i.id);
     if (!cv) { cv = h('canvas', { width: 240, height: 135 }); tileCv.set(i.id, cv); }
     const live = i.id === eng.pgm || eng.overlays.some((o) => o.on && o.id === i.id);
-    return h('div', { class: 'tile' + (live ? ' g' : i.id === eng.pvw ? ' p' : ''), ondblclick: () => { eng.take(i.id); all(); }, onclick: () => preview(i.id) }, cv,
+    return h('div', { class: 'tile' + (live ? ' g' : '') + (i.id === eng.pvw ? ' p' : ''), title: i.id === eng.pgm ? 'Double-click to show this live input in Preview' : 'Click for Preview, double-click to take live', ondblclick: (e) => { if (!e.target.closest('button')) pressed(i.id); }, onclick: () => preview(i.id) }, cv,
       h('button', { class: 'x', title: 'Close this input', 'aria-label': 'Close ' + i.name, onclick: (e) => { e.stopPropagation(); remove(i); }, ondblclick: (e) => e.stopPropagation() }, '\u00d7'),
       h('div', { class: 'nm' }, h('b', {}, String(n + 1)), h('span', { title: i.name }, i.name)),
       i.status ? h('div', { class: 'st' }, i.status) : null,
@@ -729,7 +737,7 @@ setInterval(() => {
 }, 50);
 
 // ---------- wiring ----------
-function names_() { $('pgm-name').textContent = eng.get(eng.pgm)?.name || ''; $('pvw-name').textContent = eng.get(eng.pvw)?.name || ''; }
+function names_() { $('pgm-name').textContent = eng.get(eng.pgm)?.name || ''; $('pvw-name').textContent = (eng.get(eng.pvw)?.name || '') + (eng.pvw && eng.pvw === eng.pgm ? ' (also live)' : ''); }
 function all() { names_(); tiles(); overlays(); strips(); panel(); }
 eng.addEventListener('change', () => { names_(); tiles(); if (!eng.trans && document.activeElement !== $('tbar')) $('tbar').value = 0; save(); });
 eng.addEventListener('failure', (e) => toast(`Problem with ${e.detail.where}: ${e.detail.msg}`));
@@ -737,7 +745,7 @@ $('pgm').append(eng.canvas); $('pvw').append(eng.pcanvas);
 $('ttype').append(...Object.entries(TRANSITIONS).map(([v, t]) => h('option', { value: v }, t)));
 $('ttype').onchange = (e) => { eng.set.transType = e.target.value; save(); };
 $('tdur').onchange = (e) => { eng.set.transMs = +e.target.value; save(); };
-$('cut').onclick = () => eng.cut(); $('auto').onclick = () => eng.auto(); $('ftb').onclick = toggleFtb; $('replay').onclick = () => replay();
+$('cut').onclick = () => swap(() => eng.cut()); $('auto').onclick = () => swap(() => eng.auto()); $('ftb').onclick = toggleFtb; $('replay').onclick = () => replay();
 let flip = false; // the fader works in both directions, like a real one
 $('tbar').oninput = (e) => { const v = e.target.value / 1000; eng.tbar(flip ? 1 - v : v); if (!eng.trans && (v === 1 || v === 0)) flip = v === 1; };
 $('clips').append(...Object.entries(CLIPS).map(([s, t]) => h('button', { title: `Save the last ${t} as a vertical video${s === '30' ? ' (C)' : ''}`, onclick: () => saveClip(+s) }, t)));
@@ -765,7 +773,7 @@ document.addEventListener('keydown', (e) => {
   const list = [...eng.inputs.values()];
   if (/^[1-9]$/.test(e.key)) { if (list[e.key - 1]) preview(list[e.key - 1].id); }
   else if (/^F[1-4]$/.test(e.key)) overlay(+e.key[1] - 1);
-  else if (e.key === ' ') eng.cut(); else if (e.key === 'Enter') { if (e.target.tagName === 'BUTTON') return; eng.auto(); } else if (e.key.toLowerCase() === 'f') toggleFtb(); else if (e.key.toLowerCase() === 'r') replay(); else if (e.key.toLowerCase() === 'c') saveClip(30); else return;
+  else if (e.key === ' ') swap(() => eng.cut()); else if (e.key === 'Enter') { if (e.target.tagName === 'BUTTON') return; swap(() => eng.auto()); } else if (e.key.toLowerCase() === 'f') toggleFtb(); else if (e.key.toLowerCase() === 'r') replay(); else if (e.key.toLowerCase() === 'c') saveClip(30); else return;
   e.preventDefault();
 });
 navigator.mediaDevices.addEventListener('devicechange', () => { for (const i of eng.inputs.values()) if (['camera', 'mic'].includes(i.type) && i.status) connect(i); });
