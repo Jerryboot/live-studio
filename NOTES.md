@@ -1,8 +1,8 @@
-Download **LiveStudio-1.0.4-test.zip** below, extract it, then open LiveStudio.exe.
+Download **LiveStudio-1.0.5-test.zip** below, extract it, then open LiveStudio.exe.
 
-**New in 1.0.4**
-- If the internet drops, Live Studio keeps trying to reconnect for 10 minutes before it ends the stream. You can change the time in the Go live tab, under If the internet drops.
-- A dead connection is noticed in about 10 seconds, and it no longer lowers the quality of the recording or other destinations for the rest of the show.
-- Platforms have their own limits. On YouTube, turn off Auto-stop for the stream. On Twitch, turn on Disconnect Protection.
+**New in 1.0.5**
+- Save clip: press 15 s, 30 s, 60 s or 2 min at the top, after something great happens, and those last moments are saved as a vertical 9:16 video with sound. It works even when you are not streaming or recording.
+- The C key saves the last 30 seconds, and the phone remote has clip buttons too.
+- Clips are kept ready all the time, which gives the graphics card a little extra work. You can turn this off in the Go live tab, under Clips.
 
 **Updating:** to keep your inputs and settings, close Live Studio and copy the `data` folder from the old version into the new one. Never share that folder: it holds your stream keys.
