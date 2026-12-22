@@ -26,7 +26,7 @@ Windows may say "Windows protected your PC", because this test version is not si
 - Lower thirds, tickers, scoreboards, overlays and transitions.
 - **Settings** on an input: green screen, colour grading with LUTs, and up to 15 layers.
 - **Sound on / Sound off** on each input. A blue button means viewers hear it.
-- **Record one input with one sound**, in the Go live tab under Recording. Choose a picture and a sound, and they are saved together in one file.
+- **Record one input with one sound**, in the Go live tab under Advanced recording. Tick the box, then choose a picture and a sound, and they are saved together in one file.
 - **Vertical 9:16 copy**, in the Go live tab under Recording. Video is centred and titles are refitted.
 - **Record**, and **Go live** to YouTube, Facebook, Twitch, RTMP or SRT. Start with an unlisted or private stream.
 
