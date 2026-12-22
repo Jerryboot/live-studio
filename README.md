@@ -6,11 +6,13 @@ This is a **test version**. Please try it before using it for a real show.
 
 ## Install
 
-1. Download `LiveStudio-1.0.0-test.zip` from **Releases** (not the green "Code" button).
+1. Download the newest `LiveStudio` zip from **Releases** (not the green "Code" button).
 2. Right-click the zip, choose **Extract All**, and pick a normal folder such as Documents. Do not use Program Files.
 3. Open `LiveStudio.exe`.
 
 Windows may say "Windows protected your PC", because this test version is not signed. Only continue if you got the file from this page: click **More info**, then **Run anyway**. If Windows asks about network access, allow private networks for NDI and the phone remote.
+
+**Updating:** extract the new version to a new folder. To keep your inputs and settings, close Live Studio and copy the `data` folder from the old version into the new one.
 
 ## What you need
 
@@ -24,6 +26,7 @@ Windows may say "Windows protected your PC", because this test version is not si
 - Lower thirds, tickers, scoreboards, overlays and transitions.
 - **Settings** on an input: green screen, colour grading with LUTs, and up to 15 layers.
 - **Sound on / Sound off** on each input. A blue button means viewers hear it.
+- **Vertical 9:16 copy**, in the Go live tab under Recording. Video is centred and titles are refitted.
 - **Record**, and **Go live** to YouTube, Facebook, Twitch, RTMP or SRT. Start with an unlisted or private stream.
 
 ## Not tested yet
