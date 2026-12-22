@@ -246,9 +246,10 @@ const api = {
     if (kind === 'file') {
       fs.mkdirSync(recDir(), { recursive: true });
       const stamp = new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 19).replace('T', ' ').replace(/:/g, '-');
+      name = String(name || feed).replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ').trim().slice(0, 90);
       target = (n) => {
         let f, i = n;
-        do { f = path.join(recDir(), `${stamp} ${name || feed}${i ? ' part' + (i + 1) : ''}.mp4`); i++; } while (fs.existsSync(f));
+        do { f = path.join(recDir(), `${stamp} ${name}${i ? ' part' + (i + 1) : ''}.mp4`); i++; } while (fs.existsSync(f));
         return f;
       };
     } else {
@@ -289,7 +290,8 @@ function wire() {
   ipcMain.on('chunk', (e, feed, track, ts, key, data, cap) => {
     if (!own(e)) return;
     for (const s of sinks.values()) {
-      if (feed !== '*' && s.feed !== feed) continue;
+      // A recording of one input brings its own sound, so the shared sound skips it.
+      if (feed === '*' ? s.feed.startsWith('pair') : s.feed !== feed) continue;
       if (cap) s.capBps = cap;
       s.write(track, ts, key, data);
     }
