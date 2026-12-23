@@ -1,0 +1,36 @@
+name: Publish a tested Mac build
+# Publishes the Mac app that an earlier "Build Mac test version" run built and checked, without needing a free Mac.
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/mac-release.yml']
+permissions:
+  contents: write
+  actions: read
+env:
+  V: 1.1.0
+  RUN: '51346605007'
+  ARTIFACT: mac-app-macos-26
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: The app must be the one that was tested
+        run: |
+          set -euo pipefail
+          SHA=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq .head_sha)
+          echo "Tested code: $SHA"
+          git diff --exit-code --stat "$SHA" HEAD -- app
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs" --jq '.jobs[] | select(.name | startswith("build (macos-26")) | .conclusion' | grep -x success
+      - name: Publish
+        run: |
+          set -euo pipefail
+          gh run download "$RUN" -n "$ARTIFACT" -D dl
+          ZIP="dl/LiveStudio-$V-mac-test.zip"; unzip -tq "$ZIP"; sha256sum "$ZIP"
+          gh release create "v$V-mac-test" "$ZIP" --prerelease --target "$GITHUB_SHA" --title "Live Studio $V for Mac, test version" --notes-file NOTES-mac.md
