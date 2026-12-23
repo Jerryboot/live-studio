@@ -36,7 +36,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          V=1.0.9; TAG="v$V-test"; ZIP="LiveStudio-$V-test.zip"
+          V=1.0.10; TAG="v$V-test"; ZIP="LiveStudio-$V-test.zip"
           test "$(jq -r .version app/package.json)" = "$V"
           (cd out && zip -q -r -9 "../$ZIP" LiveStudio)
           gh release create "$TAG" "$ZIP" --prerelease --target "$GITHUB_SHA" --title "Live Studio $V test version" --notes-file NOTES.md
