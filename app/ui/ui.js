@@ -178,7 +178,7 @@ const sourceName = (s) => (s === 'main' ? 'the main show' : eng.mixes.find((m) =
 const feedOf = (d) => (d.mix && eng.mixes.some((m) => m.id === d.mix) ? d.mix + ':' : '') + d.feed;
 /** Where a mix goes, in words. */
 function goesTo(m) {
-  const l = [...dests.filter((d) => (m === eng.main ? !feedOf(d).includes(':') : d.mix === m.id) && (d.on || active(d.id))).map((d) => d.name),
+  const l = [...dests.filter((d) => (m === eng.main ? !feedOf(d).includes(':') : d.mix === m.id) && (d.on || active(d.id) || dueAt.has(d.id))).map((d) => d.name),
     ...[...screens.open.keys()].filter((id) => screens.source(id) === m.id).map((id) => screens.list.find((d) => d.id === id)?.name || 'a screen'), ...(m.rec ? ['recording'] : [])];
   return l.join(', ');
 }
@@ -437,7 +437,10 @@ function strips() {
 // ---------- output control ----------
 const active = (id) => { const s = sinks.get(id); return s && !['stopped', 'error'].includes(s.state); };
 const anyLive = () => dests.some((d) => active(d.id));
-const start = async (d) => {
+// One at a time, so two destinations pressed together never open the same encoder twice.
+let queue = Promise.resolve();
+const start = (d) => (queue = queue.catch(() => {}).then(() => (active(d.id) ? null : open_(d))));
+const open_ = async (d) => {
   const o = { ...d, feed: feedOf(d) }, f = await eng.startFeed(o.feed);
   sinks.set(o.id, { state: 'connecting', bytes: 0 });
   try { await studio.call('startSink', { ...o, codec: f.spec.codec, hold: eng.set.hold }); } catch (e) { sinks.delete(o.id); release(o.feed); throw e; }
@@ -465,14 +468,56 @@ function pairChoices() {
   return [sw, field('Picture', a), field('Sound', b), h('div', { class: 'lv recLv', title: 'Level of the chosen sound' }, pairLv),
     help(lock ? 'These are locked until you stop recording.' : c.pic || c.snd !== '*' ? `Record saves ${c.pic ? '"' + eng.get(c.pic).name + '"' : 'the live output'} with ${c.snd === '*' ? 'everything viewers hear' : 'the sound of "' + eng.get(c.snd).name + '"'} in one file. It does not change what viewers see or hear.` : 'Choose the input to record, and the sound to go with it.')];
 }
+const noKey = (d) => d.kind === 'rtmp' && !keys[d.id] && PRESETS_NEED_KEY(d);
+const dueAt = new Map(), liveAt = new Map(); // destination id -> when it will go live, and when it did
+const stopDest = (d) => studio.call('stopSink', d.id);
+/** Puts one destination on air, whatever the others are doing. */
+async function begin(d) {
+  dueAt.delete(d.id);
+  if (noKey(d)) { tab = 'live'; panel(); throw new Error(`Enter the stream key for ${d.name} first.`); }
+  if (!anyLive()) { plan.started = performance.now(); usedBase = 0; plan.used = 0; }
+  await start(d);
+}
+function later(d, mins) {
+  if (noKey(d)) throw new Error(`Enter the stream key for ${d.name} first.`);
+  dueAt.set(d.id, { at: Date.now() + mins * 60000, told: mins * 60 <= 15 }); panel(); mixBar();
+}
+function cancelLater(id) { dueAt.delete(id); panel(); mixBar(); }
+const span = (ms) => { const s = Math.max(0, Math.round(ms / 1000)), p = (n) => String(n).padStart(2, '0'); return (s >= 3600 ? Math.floor(s / 3600) + ':' + p(Math.floor(s / 60) % 60) : Math.floor(s / 60)) + ':' + p(s % 60); };
+const destText = (d) => {
+  const s = sinks.get(d.id), due = dueAt.get(d.id);
+  if (due) return `Goes live in ${span(due.at - Date.now())}`;
+  if (s?.state === 'live' && !s.msg) return `Live for ${span(Date.now() - (liveAt.get(d.id) || Date.now()))}`;
+  if (active(d.id) || s?.msg) return `${stateText[s.state]}${s.msg ? ': ' + s.msg : ''}${untilText(s)}`;
+  return `Off. ${FEEDS[d.feed]}${PRESETS_NEED_KEY(d) ? (keys[d.id] ? ', key saved' : ', key needed') : ''}`;
+};
+setInterval(() => {
+  for (const [id, x] of [...dueAt]) {
+    const d = dests.find((y) => y.id === id), left = x.at - Date.now();
+    if (!d) { dueAt.delete(id); continue; }
+    if (left <= 0) guard(async () => { await begin(d); toast(`${d.name} is going live now.`); all(); })();
+    else if (left < 10500 && !x.told) { x.told = true; toast(`${d.name} goes live in 10 seconds.`, 'Cancel', () => cancelLater(id)); }
+  }
+  if (tab === 'live') for (const e of document.querySelectorAll('#panel [data-dest]')) { const d = dests.find((y) => y.id === e.dataset.dest); if (d && e.textContent !== destText(d)) e.textContent = destText(d); }
+}, 250);
+/** Which mix a destination sends. A new mix can be made right there. */
+function mixPick(d) {
+  const more = eng.mixes.length < MAX_MIXES ? { new: '+ New mix' } : {};
+  const p = pick({ ...Object.fromEntries(eng.mixes.map((m) => [m.id, m === eng.main ? 'Main (mix 1)' : m.name])), ...more }, mixIn(d), (v) => {
+    if (v === 'new') { const was = eng.cur, m = addMix(); useMix(was); v = m.id; toast(`${m.name} added for ${d.name}. It shows the same picture as Main until you switch it.`, 'Switch it', () => useMix(m)); }
+    if (v === 'main') delete d.mix; else d.mix = v;
+    save(); all();
+  });
+  p.disabled = active(d.id); if (p.disabled) p.title = 'Stop this destination to change its mix';
+  return p;
+}
 const goLive = guard(async () => {
   const on = dests.filter((d) => d.on);
-  if (anyLive()) { await Promise.all(dests.filter((d) => active(d.id)).map((d) => studio.call('stopSink', d.id))); return; }
+  if (anyLive()) { dueAt.clear(); await Promise.all(dests.filter((d) => active(d.id)).map(stopDest)); all(); return; }
   if (!on.length) { tab = 'live'; panel(); throw new Error('Add a destination and tick it first.'); }
-  const missing = on.filter((d) => d.kind === 'rtmp' && !keys[d.id] && PRESETS_NEED_KEY(d));
+  const missing = on.filter(noKey);
   if (missing.length) { tab = 'live'; panel(); throw new Error(`Enter the stream key for ${missing.map((d) => d.name).join(' and ')} first.`); }
-  plan.started = performance.now(); usedBase = 0; plan.used = 0;
-  for (const d of on) await start(d);
+  for (const d of on) await begin(d);
   all();
 });
 const PRESETS_NEED_KEY = (d) => /youtube|facebook|twitch/.test(d.url);
@@ -498,6 +543,7 @@ const record = guard(async () => {
 studio.on('sink', (s) => {
   const was = sinks.get(s.id);
   sinks.set(s.id, s);
+  if (s.state === 'live') { if (!liveAt.has(s.id)) liveAt.set(s.id, Date.now()); } else if (!active(s.id)) liveAt.delete(s.id);
   if (s.state === 'stopped' || s.state === 'error') {
     const o = [...dests, ...recs].find((d) => d.id === s.id);
     if (dests.includes(o)) usedBase += s.bytes;
@@ -505,7 +551,7 @@ studio.on('sink', (s) => {
     if (s.state === 'stopped' && s.file) toast('Recording saved: ' + s.file.split('\\').pop());
   }
   if (s.state === 'error') toast(s.msg);
-  if (was?.state !== s.state) { if (tab === 'live') panel(); header(); }
+  if (was?.state !== s.state) { if (tab === 'live') panel(); mixBar(); header(); }
 });
 studio.on('need-key', (f) => { const x = eng.feeds.get(f); if (x) x.wantKey = true; });
 // The line went dead rather than slow: give the recording and other destinations full quality back.
@@ -538,12 +584,18 @@ const PANELS = {
   live() {
     return [
       ...dests.map((d) => {
-        const s = sinks.get(d.id), a = active(d.id);
+        const s = sinks.get(d.id), a = active(d.id), due = dueAt.has(d.id);
+        const wait = pick({ '': 'Go live later', in1: 'In 1 minute', in5: 'In 5 minutes', in10: 'In 10 minutes', in15: 'In 15 minutes', in30: 'In 30 minutes', in60: 'In 1 hour' }, '', guard(async (v) => { try { if (v) later(d, +v.slice(2)); } finally { panel(); } }));
+        wait.setAttribute('aria-label', `Start ${d.name} later`);
         return h('div', { class: 'dest' },
-          h('div', { class: 'top' }, h('input', { type: 'checkbox', checked: d.on, disabled: a, 'aria-label': 'Use ' + d.name, onchange() { d.on = this.checked; save(); } }), h('b', {}, d.name),
-            anyLive() || a ? h('button', { onclick: guard(async () => { if (a) await studio.call('stopSink', d.id); else await start(d); panel(); }) }, a ? 'Stop' : 'Start') : h('button', { onclick: () => destDialog(d) }, 'Edit')),
-          h('div', { class: 's' + (s?.state === 'live' ? ' live' : s?.msg ? ' bad' : '') }, a || s?.msg ? `${stateText[s.state]}${s.msg ? ': ' + s.msg : ''}${untilText(s)}` : `${eng.mixes.length > 1 ? mixName(d.mix) + ', ' : ''}${FEEDS[d.feed]}${PRESETS_NEED_KEY(d) ? (keys[d.id] ? ', key saved' : ', key needed') : ''}`));
+          h('div', { class: 'top' }, h('input', { type: 'checkbox', checked: d.on, disabled: a, title: 'Start this one with the Go live button at the top', 'aria-label': `Start ${d.name} with the Go live button at the top`, onchange() { d.on = this.checked; save(); mixBar(); } }), h('b', {}, d.name),
+            h('button', { disabled: a, onclick: () => destDialog(d) }, 'Edit')),
+          h('div', { class: 's' + (s?.state === 'live' ? ' live' : due ? ' due' : s?.msg ? ' bad' : ''), 'data-dest': d.id }, destText(d)),
+          field('Sends', mixPick(d)),
+          h('div', { class: 'go' }, ...(a ? [h('button', { class: 'on', onclick: guard(async () => { await stopDest(d); panel(); }) }, 'Stop ' + d.name)]
+            : [h('button', { class: 'primary', onclick: guard(async () => { await begin(d); all(); }) }, due ? 'Go live now' : 'Go live'), due ? h('button', { onclick: () => cancelLater(d.id) }, 'Cancel') : wait])));
       }),
+      dests.length ? help('Each destination has its own Go live button, so they can start and stop at different times. The Go live button at the top starts every ticked one together.') : null,
       h('h3', {}, 'Add a destination'),
       h('div', { class: 'row' }, Object.entries(PRESETS).map(([, p]) => h('button', { onclick: () => destDialog({ ...p, id: 'd' + Date.now().toString(36), on: true, fresh: true }) }, p.name))),
       help('YouTube accepts 4K in HEVC and AV1. Facebook and Twitch get their own 1080p H.264 stream at the same time.'),
@@ -592,7 +644,7 @@ const PANELS = {
           field('Name', typed('text', m.name, (v) => { m.name = v.trim() || 'Mix ' + m.id.slice(1); mixBar(); names_(); save(); })), c, h('div', { class: 's' }, goesTo(m) ? 'Goes to: ' + goesTo(m) : 'Not sent anywhere yet.'));
       }),
       eng.mixes.length < MAX_MIXES ? h('button', { onclick: () => addMix() }, 'Add a mix') : help('This is the most mixes there can be.'),
-      help('To stream a mix, open Go live, edit or add a destination, and choose the mix under Picture. Each extra mix makes the PC work harder and uses more upload if you stream it.'),
+      help('To stream a mix, open Go live, and choose the mix beside Sends on that destination. Each extra mix makes the PC work harder and uses more upload if you stream it.'),
     ];
   },
   input() {
@@ -734,10 +786,10 @@ function destDialog(d) {
   dialog(d.fresh ? 'Add ' + d.name : 'Edit ' + d.name,
     field('Name', typed('text', x.name, (v) => (x.name = v))), field('Address', typed('text', x.url, (v) => (x.url = v.trim()))),
     x.kind === 'rtmp' ? field('Stream key', typed('password', '', (v) => (key = v.trim()), { placeholder: keys[d.id] ? 'Saved. Type to replace' : 'Paste from the platform', autocomplete: 'off' })) : null,
-    eng.mixes.length > 1 ? field('Picture', pick(Object.fromEntries(eng.mixes.map((m) => [m.id, m.name])), mixIn(x), (v) => { if (v === 'main') delete x.mix; else x.mix = v; })) : null,
+    eng.mixes.length > 1 ? field('Sends', pick(Object.fromEntries(eng.mixes.map((m) => [m.id, m.name])), mixIn(x), (v) => { if (v === 'main') delete x.mix; else x.mix = v; })) : null,
     field('Send', pick(FEEDS, x.feed, (v) => (x.feed = v))),
     help(x.kind === 'rtmp' ? 'Your key is encrypted by Windows and stays on this PC. Facebook and Twitch need the 1080p H.264 stream.' : 'SRT works with HEVC and H.264.'),
-    h('div', { class: 'end' }, d.fresh ? null : h('button', { onclick: guard(async () => { dests = dests.filter((y) => y.id !== d.id); await studio.call('setKey', { id: d.id, key: '' }); keys = await studio.call('keyInfo'); close(); save(); panel(); }) }, 'Remove'), h('button', { onclick: close }, 'Cancel'),
+    h('div', { class: 'end' }, d.fresh ? null : h('button', { onclick: guard(async () => { dueAt.delete(d.id); dests = dests.filter((y) => y.id !== d.id); await studio.call('setKey', { id: d.id, key: '' }); keys = await studio.call('keyInfo'); close(); save(); panel(); }) }, 'Remove'), h('button', { onclick: close }, 'Cancel'),
       h('button', { class: 'primary', onclick: guard(async () => { if (key) await studio.call('setKey', { id: x.id, key }); keys = await studio.call('keyInfo'); delete x.fresh; const n = dests.findIndex((y) => y.id === x.id); if (n < 0) dests.push(x); else dests[n] = x; close(); save(); panel(); }) }, 'Save')));
 }
 
@@ -774,7 +826,7 @@ async function header() {
     lastB = { t };
   }
   const live = anyLive(), rec = recs.some((r) => active(r.id));
-  $('live').textContent = live ? 'Stop streaming' : 'Go live'; $('live').classList.toggle('on', live);
+  $('live').textContent = live ? (dests.filter((d) => active(d.id)).length > 1 ? 'Stop all streams' : 'Stop streaming') : 'Go live'; $('live').classList.toggle('on', live);
   $('rec').textContent = rec ? 'Stop recording' : 'Record'; $('rec').classList.toggle('on', rec);
   $('clock').textContent = live ? new Date(performance.now() - plan.started).toISOString().slice(11, 19) : '';
   const bad = dests.find((d) => sinks.get(d.id)?.state === 'reconnecting'), slow = [...eng.feeds.values()].some((f) => f.factor < 0.95), H = $('s-health');
@@ -880,5 +932,5 @@ navigator.mediaDevices.addEventListener('devicechange', () => { for (const i of 
   $('ttype').value = eng.set.transType; $('tdur').value = eng.set.transMs;
   await screens.start(s?.screens).catch((e) => toast(clean(e)));
   all(); paint(); listenTo(); syncClips();
-  window.app = { eng, screens, addMix, removeMix, useMix, feedOf, add, connect, remove, start, goLive, record, replay, saveClip, overlay, sinks, select, director, plan, dests: () => dests, setDests: (d) => { dests = d; panel(); }, setTab: (t) => { tab = t; panel(); }, CODECS };
+  window.app = { eng, screens, addMix, removeMix, useMix, feedOf, begin, later, dueAt, add, connect, remove, start, goLive, record, replay, saveClip, overlay, sinks, select, director, plan, dests: () => dests, setDests: (d) => { dests = d; panel(); }, setTab: (t) => { tab = t; panel(); }, CODECS };
 })();

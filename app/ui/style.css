@@ -78,7 +78,8 @@ aside { background: var(--panel); border-left: 1px solid var(--line); display: f
 .row { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
 .dest { border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin-bottom: 8px; background: var(--raise); }
 .dest .top { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; } .dest .top b { flex: 1; }
-.dest .s { font-size: 12px; color: var(--dim); overflow-wrap: anywhere; } .dest .s.live { color: #6fd79c; } .dest .s.bad { color: #ff9b9f; }
+.dest .s { font-size: 12px; color: var(--dim); overflow-wrap: anywhere; } .dest .s.live { color: #6fd79c; } .dest .s.bad { color: #ff9b9f; } .dest .s.due { color: #ffd27a; }
+.dest .go { display: flex; gap: 8px; margin-top: 8px; } .dest .go > * { flex: 1; min-width: 0; } .dest button.primary { background: #2b62c9; } .dest button.on { background: var(--red); }
 .dest button { background: #323741; }
 .link { user-select: text; overflow-wrap: anywhere; background: #0f1114; padding: 8px; border-radius: 6px; margin: 6px 0; }
 
