@@ -59,7 +59,7 @@ export class Engine extends EventTarget {
     this.stats.ms = this.stats.ms * 0.95 + (performance.now() - t) * 0.05;
     if (t - (this.fpsT || 0) > 1000) { this.stats.fps = Math.round((this.stats.frames - (this.fpsN || 0)) * 1000 / (t - (this.fpsT || t - 1000))); this.fpsT = t; this.fpsN = this.stats.frames; }
   }
-  fpsReset() { this.t0 = performance.now(); this.idx = -1; this.audioOff = null; }
+  fpsReset() { this.t0 = performance.now(); this.idx = -1; if (this.sound) this.sound.off = null; if (this.pair) this.pair.sound.off = null; }
 
   render(...a) { this.main.render(...a); }
   preview(now) {
@@ -103,14 +103,12 @@ export class Engine extends EventTarget {
     if (on) await a.play(); else a.pause();
   }
   async readAudio() {
-    const rd = new MediaStreamTrackProcessor({ track: this.dest.stream.getAudioTracks()[0] }).readable.getReader();
+    const rd = new MediaStreamTrackProcessor({ track: this.dest.stream.getAudioTracks()[0], maxBufferSize: 200 }).readable.getReader();
     for (;;) {
       const { value, done } = await rd.read();
       if (done) return;
       if (this.aenc && this.aenc.state === 'configured') {
-        const off = this.now() * 1000 - value.timestamp;
-        if (this.audioOff == null || Math.abs(off - this.audioOff) > 90000) this.audioOff = off;
-        try { this.aenc.encode(value); } catch (e) { this.fail('audio', e); }
+        try { steady(this.sound, this.aenc, value, this.now() * 1000); } catch (e) { this.fail('audio', e); }
       }
       value.close();
     }
@@ -165,7 +163,7 @@ export class Engine extends EventTarget {
   /** pic: input id, or '' for the live output. snd: input id, or '*' for everything viewers hear. */
   startPair(pic, snd) {
     if (this.pair) return;
-    const ac = this.ac, p = (this.pair = { pic, snd, tap: ac.createGain(), off: null, desc: null, from: null });
+    const ac = this.ac, p = (this.pair = { pic, snd, tap: ac.createGain(), sound: { off: null }, desc: null, from: null });
     const lim = ac.createDynamicsCompressor();
     Object.entries({ threshold: -3, knee: 2, ratio: 20, attack: 0.002, release: 0.15 }).forEach(([k, v]) => { lim[k].value = v; });
     p.dest = new MediaStreamAudioDestinationNode(ac, { channelCount: 2 });
@@ -178,19 +176,17 @@ export class Engine extends EventTarget {
         const d = m?.decoderConfig?.description, feeds = [...this.feeds.values()].filter((f) => f.spec.pair);
         if (d) { p.desc = bytes(d); feeds.forEach((f) => f.announce()); }
         const b = new Uint8Array(c.byteLength); c.copyTo(b);
-        for (const f of feeds) studio.chunk(f.name, 2, Math.max(0, c.timestamp + p.off), true, b);
+        for (const f of feeds) studio.chunk(f.name, 2, Math.max(0, c.timestamp + p.sound.off), true, b);
       },
     });
     p.enc.configure({ codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: this.set.audioK * 1000 });
     (async () => {
-      const rd = new MediaStreamTrackProcessor({ track: p.dest.stream.getAudioTracks()[0] }).readable.getReader();
+      const rd = new MediaStreamTrackProcessor({ track: p.dest.stream.getAudioTracks()[0], maxBufferSize: 200 }).readable.getReader();
       for (;;) {
         const { value, done } = await rd.read();
         if (done) return;
         if (p.enc.state === 'configured') {
-          const off = this.now() * 1000 - value.timestamp;
-          if (p.off === null || Math.abs(off - p.off) > 90000) p.off = off;
-          try { p.enc.encode(value); } catch (e) { this.fail('recording sound', e); }
+          try { steady(p.sound, p.enc, value, this.now() * 1000); } catch (e) { this.fail('recording sound', e); }
         }
         value.close();
       }
@@ -224,7 +220,7 @@ export class Engine extends EventTarget {
   get feedCount() { return this.feeds.size; }
   startAudio() {
     if (this.aenc) return;
-    this.audioOff = null; this.audioDesc = null;
+    this.sound = { off: null }; this.audioDesc = null;
     this.aenc = new AudioEncoder({
       error: (e) => this.fail('audio', e),
       output: (c, m) => {
@@ -232,10 +228,10 @@ export class Engine extends EventTarget {
         if (d) { this.audioDesc = bytes(d); for (const f of this.feeds.values()) f.announce(); }
         const b = new Uint8Array(c.byteLength); c.copyTo(b);
         if (this.feeds.has('clip')) {
-          this.clipSound.push([c.timestamp + this.audioOff, b]);
-          while (this.clipSound[0][0] < c.timestamp + this.audioOff - 124e6) this.clipSound.shift();
+          this.clipSound.push([c.timestamp + this.sound.off, b]);
+          while (this.clipSound[0][0] < c.timestamp + this.sound.off - 124e6) this.clipSound.shift();
         }
-        if (this.shared) studio.chunk('*', 2, Math.max(0, c.timestamp + this.audioOff), true, b);
+        if (this.shared) studio.chunk('*', 2, Math.max(0, c.timestamp + this.sound.off), true, b);
       },
     });
     this.aenc.configure({ codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: this.set.audioK * 1000 });
@@ -351,6 +347,29 @@ export class Engine extends EventTarget {
 
 // eng.pgm, eng.pvw and so on are the main mix.
 for (const k of ['pgm', 'pvw', 'trans', 'ftb', 'ftbTarget', 'overlays', 'canvas']) Object.defineProperty(Engine.prototype, k, { get() { return this.main[k]; }, set(v) { this.main[k] = v; } });
+
+/**
+ * Encodes sound without ever letting it slip against the picture. An encoder lays blocks end to end, so when a busy
+ * computer loses some, everything after them would come too early. Silence of the same length takes their place.
+ * s.off turns sound times into picture times.
+ */
+function steady(s, enc, v, now) {
+  const off = now - v.timestamp, rate = v.sampleRate;
+  // The block that waited least shows the true distance; the others were only read late.
+  if (s.off === null || off < s.off - 40000) s.off = off;
+  s.from ??= v.timestamp; s.sent ??= 0;
+  let gap = v.timestamp - s.from - s.sent;
+  if (gap < -60000) { s.dropped = (s.dropped || 0) + 1; return; }
+  if (gap > 60e6) { s.from += gap; s.off += gap; gap = 0; } // the computer was asleep
+  if (gap > 60000) {
+    s.filled = (s.filled || 0) + gap;
+    for (let left = Math.round(gap * rate / 1e6); left > 0;) {
+      const n = Math.min(left, rate), q = new AudioData({ format: 'f32-planar', sampleRate: rate, numberOfFrames: n, numberOfChannels: v.numberOfChannels, timestamp: Math.round(s.from + s.sent), data: new Float32Array(n * v.numberOfChannels) });
+      enc.encode(q); q.close(); left -= n; s.sent += n * 1e6 / rate;
+    }
+  }
+  enc.encode(v); s.sent += v.numberOfFrames * 1e6 / rate;
+}
 
 const bytes = (d) => (d instanceof ArrayBuffer ? new Uint8Array(d) : new Uint8Array(d.buffer, d.byteOffset, d.byteLength)).slice();
 
