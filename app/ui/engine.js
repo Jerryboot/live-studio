@@ -1,5 +1,5 @@
 // Engine: frame clock, transitions, audio mixer, encoders, data control, replay.
-import { drawInput, insideOf, vertical } from './inputs.js';
+import { drawInput, insideOf, vertical, os } from './inputs.js';
 import { Mix } from './mix.js';
 import { Follower } from './follow.js';
 
@@ -392,23 +392,25 @@ class Feed {
     const base = { codec: this.c.str, width: s.w, height: s.h, framerate: s.h > 1080 && s.w > 1920 ? 30 : s.fps, latencyMode: 'realtime' };
     const tries = [
       { ...base, bitrateMode: 'quantizer', hardwareAcceleration: 'prefer-hardware' },
-      { ...base, bitrateMode: 'variable', bitrate: s.cap * 1e6, hardwareAcceleration: 'prefer-hardware' },
-      { ...base, bitrateMode: 'variable', bitrate: s.cap * 1e6 },
+      { ...base, bitrateMode: 'variable', bitrate: this.aim, hardwareAcceleration: 'prefer-hardware' },
+      { ...base, bitrateMode: 'variable', bitrate: this.aim },
     ];
     let cfg;
     for (const t of tries) if ((await VideoEncoder.isConfigSupported(t).catch(() => ({}))).supported) { cfg = t; break; }
-    if (!cfg) throw new Error(`This PC cannot encode ${this.c.label} at ${s.w}x${s.h}. Choose another codec or a lower resolution.`);
+    if (!cfg) throw new Error(os(`This PC cannot encode ${this.c.label} at ${s.w}x${s.h}. Choose another codec or a lower resolution.`));
     this.mode = cfg.bitrateMode; this.hw = cfg.hardwareAcceleration === 'prefer-hardware';
     this.enc = new VideoEncoder({ output: (c, m) => this.out(c, m), error: (e) => { this.eng.fail(this.name, e); } });
-    this.enc.configure(cfg);
+    this.enc.configure(this.cfg = cfg);
   }
+  /** The rate to ask for when the encoder has no constant-quality mode. Below the cap, to save data. */
+  get aim() { return Math.round(this.capBps * { best: 0.9, balanced: 0.7, saver: 0.5 }[this.eng.set.quality]); }
   get capBps() { return (this.kind === 'main' ? this.eng.set.cap : this.kind === 'compat' ? this.eng.set.compatCap : this.kind === 'vertical' ? this.eng.set.vertCap : this.spec.cap) * 1e6 * this.factor; }
   push(idx, ts) {
     if (this.enc?.state !== 'configured') return;
     if (this.enc.encodeQueueSize > 6) { this.skipped++; return; }
     const s = this.spec;
-    if (this.mode === 'quantizer' && this.full > this.capBps * 0.9) {
-      // Compression is already at its limit: skip a picture rather than exceed the data limit.
+    if (this.full > this.capBps * (this.mode === 'quantizer' ? 0.9 : 1.5)) {
+      // Compression is already at its limit, or the encoder ignores the limit: skip a picture rather than exceed it.
       this.full -= this.capBps / s.fps; this.saved = (this.saved || 0) + 1;
       return;
     }
@@ -420,6 +422,10 @@ class Feed {
       else this.cx.drawImage(src, 0, 0, s.w, s.h);
       src = this.cv;
     }
+    // Follow a changed limit or a slow connection, a little at a time.
+    if (this.mode === 'variable' && Math.abs(this.aim / this.cfg.bitrate - 1) > 0.08 && ts - (this.aimAt ?? -1e9) > 2e6) {
+      this.aimAt = ts; this.enc.configure(this.cfg = { ...this.cfg, bitrate: this.aim });
+    }
     const f = new VideoFrame(src, { timestamp: ts, duration: Math.round(1e6 / s.fps) });
     const key = this.wantKey || ts - this.lastKey >= s.keySec * 1e6;
     if (key) { this.lastKey = ts; this.wantKey = false; }
@@ -427,10 +433,10 @@ class Feed {
     if (this.mode === 'quantizer') {
       // Constant quality, with a virtual buffer that raises compression only near the cap.
       const q = this.c.q[this.eng.set.quality], over = Math.max(0, this.full / this.capBps - 0.2);
-      this.full = Math.max(0, this.full - this.capBps / s.fps);
       this.qNow = Math.round(Math.min(this.c.max, q + (this.c.max - q) * over * 1.6));
       o[this.c.key] = { quantizer: this.qNow };
     }
+    this.full = Math.max(0, this.full - this.capBps / s.fps);
     try { this.enc.encode(f, o); } catch (e) { this.eng.fail(this.name, e); }
     f.close();
   }

@@ -1,5 +1,5 @@
 import { Engine, CODECS, TRANSITIONS } from './engine.js';
-import { TYPES, LAYOUTS, makeInput, saveInput, openInput, closeInput, drawInput, webFrame, isOverlayType, insideOf, switchLayer, layerXY, LAYER_POS, dims } from './inputs.js';
+import { TYPES, LAYOUTS, makeInput, saveInput, openInput, closeInput, drawInput, webFrame, isOverlayType, insideOf, switchLayer, layerXY, LAYER_POS, dims, os } from './inputs.js';
 import { Mix, MAX_MIXES } from './mix.js';
 import { Screens } from './screens.js';
 import { prepareLuts, GRADE, LUTS, LUT_GROUPS, addCube, hasLut, lutLabel, process } from './grade.js';
@@ -258,7 +258,7 @@ const chooseDevice = guard(async (type) => {
 const chooseScreen = guard(async () => {
   const s = await studio.call('sources');
   let sys = false;
-  dialog('Choose a screen or window', check('Also capture the sound playing on this PC', false, (v) => (sys = v)),
+  dialog('Choose a screen or window', studio.mac ? null : check('Also capture the sound playing on this PC', false, (v) => (sys = v)),
     h('div', { class: 'pick' }, s.map((x) => h('button', { onclick: async () => { close(); const i = await add('screen', { source: x.id, sourceName: x.name, sys }, x.name); if (sys) { i.audio.mute = false; eng.mix(); strips(); tiles(); } } }, h('img', { src: x.thumb, alt: '' }), h('span', {}, x.name)))),
     h('div', { class: 'end' }, h('button', { onclick: close }, 'Cancel')));
 });
@@ -273,7 +273,7 @@ function chooseNet() {
       const port = 1935 + Math.floor(Math.random() * 500);
       url = v === 'rtmp' ? `rtmp://0.0.0.0:${port}/live/input` : v === 'srt' ? `srt://0.0.0.0:${port}?mode=listener` : '';
       inp.value = url; inp.disabled = listen;
-      hint.textContent = listen ? `In the sending app on the same network, enter: ${v === 'rtmp' ? `rtmp://${ip}:${port}/live/input` : `srt://${ip}:${port}`}   Windows may ask to allow network access.` : 'Works with IP cameras (rtsp), SRT and RTMP senders, and web streams (m3u8).';
+      hint.textContent = listen ? `In the sending app on the same network, enter: ${v === 'rtmp' ? `rtmp://${ip}:${port}/live/input` : `srt://${ip}:${port}`}   ${os('Windows')} may ask to allow network access.` : 'Works with IP cameras (rtsp), SRT and RTMP senders, and web streams (m3u8).';
       hint.style.userSelect = 'text';
     })), field('Address', inp), hint,
     buttons('Add', guard(async () => { if (!url) throw new Error('Enter an address first.'); close(); const i = await add('net', { url, listen }); if (listen) { i.p.hint = hint.textContent; panel(); save(); } })));
@@ -288,7 +288,7 @@ const chooseNdi = guard(async (done) => {
   const area = h('div', { class: 'ndiArea' }, note, list, search);
   const d = dialog('Choose an NDI source', area,
     field('Quality', pick({ full: 'Full quality', low: 'Low bandwidth preview' }, 'full', (v) => (low = v === 'low'))),
-    help('Cameras, phones, computers and other vMix or OBS machines that send NDI on the same network appear here by themselves. If Windows asks, allow network access.'),
+    help(os('Cameras, phones, computers and other vMix or OBS machines that send NDI on the same network appear here by themselves. If Windows asks, allow network access.')),
     h('div', { class: 'end' }, h('button', { onclick: close }, 'Cancel')));
   d.classList.add('ndiDlg');
   const look = async () => {
@@ -299,7 +299,7 @@ const chooseNdi = guard(async (done) => {
       area.classList.toggle('found', names.length > 0);
       list.replaceChildren(...names.map((n) => h('button', { title: n, onclick: () => { close(); done(n, low); } }, n)));
     }
-    if (!names.length && performance.now() - began > 10000) { title.textContent = 'Still searching'; tip.textContent = 'Check that the other device is sending NDI and is on the same network, and that Windows Firewall allows Live Studio.'; }
+    if (!names.length && performance.now() - began > 10000) { title.textContent = 'Still searching'; tip.textContent = os('Check that the other device is sending NDI and is on the same network, and that Windows Firewall allows Live Studio.'); }
     setTimeout(look, 700);
   };
   look();
@@ -548,7 +548,7 @@ studio.on('sink', (s) => {
     const o = [...dests, ...recs].find((d) => d.id === s.id);
     if (dests.includes(o)) usedBase += s.bytes;
     if (o) release(feedOf(o));
-    if (s.state === 'stopped' && s.file) toast('Recording saved: ' + s.file.split('\\').pop());
+    if (s.state === 'stopped' && s.file) toast('Recording saved: ' + s.file.split(/[\\/]/).pop());
   }
   if (s.state === 'error') toast(s.msg);
   if (was?.state !== s.state) { if (tab === 'live') panel(); mixBar(); header(); }
@@ -614,7 +614,7 @@ const PANELS = {
       field(eng.set.follow ? 'When nobody is found' : 'Move left / right', range(eng.set.vertX, 0, 100, 1, '%', (v) => { eng.set.vertX = v; save(); })),
       h('h3', {}, 'Clips'),
       check('Keep the last 2 minutes ready to save', eng.set.clips, (v) => { eng.set.clips = v; syncClips(); save(); }),
-      help('After a great moment, press a length beside "Save clip" at the top. It saves a vertical 9:16 video with sound, even if you are not streaming or recording. Turn this off if the PC is struggling.'),
+      help(os('After a great moment, press a length beside "Save clip" at the top. It saves a vertical 9:16 video with sound, even if you are not streaming or recording. Turn this off if the PC is struggling.')),
       h('button', { onclick: () => studio.call('openClips') }, 'Open clips folder'),
       h('h3', {}, 'Advanced recording'), ...pairChoices(),
     ];
@@ -634,8 +634,8 @@ const PANELS = {
       others.length ? null : help('No second screen found. Plug in a projector, TV or LED wall and it appears here.'),
       check('Show my output when a screen is plugged in', screens.auto, (v) => { screens.auto = v; save(); }),
       help('The output fills the whole screen, with no buttons or mouse pointer. Live Studio never covers the screen you are working on.'),
-      h('button', { onclick: guard(async () => { toast('Asking Windows to extend to the other screen.'); await studio.call('extendDesktop'); toast('Windows is now extended to the other screen.'); }) }, 'Extend Windows to the other screen'),
-      help('Use this if the screen copies your desktop, or does not appear above. For sound through HDMI, tick "Hear it on this PC" and choose that screen.'),
+      h('button', { onclick: guard(async () => { toast(os('Asking Windows to extend to the other screen.')); await studio.call('extendDesktop'); toast(os('Windows is now extended to the other screen.')); }) }, os('Extend Windows to the other screen')),
+      help(os('Use this if the screen copies your desktop, or does not appear above. For sound through HDMI, tick "Hear it on this PC" and choose that screen.')),
       h('h3', {}, 'Mixes'),
       help('Each mix is switched on its own, with its own Preview, live picture and overlays. Pick one above the monitors, then switch as usual. Every mix has the same sound.'),
       ...eng.mixes.slice(1).map((m) => {
@@ -644,7 +644,7 @@ const PANELS = {
           field('Name', typed('text', m.name, (v) => { m.name = v.trim() || 'Mix ' + m.id.slice(1); mixBar(); names_(); save(); })), c, h('div', { class: 's' }, goesTo(m) ? 'Goes to: ' + goesTo(m) : 'Not sent anywhere yet.'));
       }),
       eng.mixes.length < MAX_MIXES ? h('button', { onclick: () => addMix() }, 'Add a mix') : help('This is the most mixes there can be.'),
-      help('To stream a mix, open Go live, and choose the mix beside Sends on that destination. Each extra mix makes the PC work harder and uses more upload if you stream it.'),
+      help(os('To stream a mix, open Go live, and choose the mix beside Sends on that destination. Each extra mix makes the PC work harder and uses more upload if you stream it.')),
     ];
   },
   input() {
@@ -775,7 +775,7 @@ const PANELS = {
       field('Hold each shot', range(director.hold, 1, 15, 0.5, ' s', (v) => { director.hold = v; save(); })), field('Ignore below', range(director.gate, -70, -15, 1, ' dB', (v) => { director.gate = v; save(); })),
       h('h3', {}, 'Phone or tablet remote'),
       check('Allow control from this network', !!remote, guard(async (v) => { try { remote = v ? await studio.call('startRemote') : (await studio.call('stopRemote'), null); } finally { panel(); } })),
-      remote ? [help('Open this on a phone connected to the same Wi-Fi. Anyone with the link can switch your show. Windows may ask to allow network access.'), ...remote.urls.map((u) => h('p', { class: 'link' }, u))] : null,
+      remote ? [help(os('Open this on a phone connected to the same Wi-Fi. Anyone with the link can switch your show. Windows may ask to allow network access.')), ...remote.urls.map((u) => h('p', { class: 'link' }, u))] : null,
       h('h3', {}, 'Keyboard'), help('1 to 9: preview an input. Space: cut. Enter: transition. F: fade to black. R: replay. C: save the last 30 seconds as a clip. F1 to F4: overlays.'),
     ];
   },
@@ -788,7 +788,7 @@ function destDialog(d) {
     x.kind === 'rtmp' ? field('Stream key', typed('password', '', (v) => (key = v.trim()), { placeholder: keys[d.id] ? 'Saved. Type to replace' : 'Paste from the platform', autocomplete: 'off' })) : null,
     eng.mixes.length > 1 ? field('Sends', pick(Object.fromEntries(eng.mixes.map((m) => [m.id, m.name])), mixIn(x), (v) => { if (v === 'main') delete x.mix; else x.mix = v; })) : null,
     field('Send', pick(FEEDS, x.feed, (v) => (x.feed = v))),
-    help(x.kind === 'rtmp' ? 'Your key is encrypted by Windows and stays on this PC. Facebook and Twitch need the 1080p H.264 stream.' : 'SRT works with HEVC and H.264.'),
+    help(x.kind === 'rtmp' ? os('Your key is encrypted by Windows and stays on this PC.') + ' Facebook and Twitch need the 1080p H.264 stream.' : 'SRT works with HEVC and H.264.'),
     h('div', { class: 'end' }, d.fresh ? null : h('button', { onclick: guard(async () => { dueAt.delete(d.id); dests = dests.filter((y) => y.id !== d.id); await studio.call('setKey', { id: d.id, key: '' }); keys = await studio.call('keyInfo'); close(); save(); panel(); }) }, 'Remove'), h('button', { onclick: close }, 'Cancel'),
       h('button', { class: 'primary', onclick: guard(async () => { if (key) await studio.call('setKey', { id: x.id, key }); keys = await studio.call('keyInfo'); delete x.fresh; const n = dests.findIndex((y) => y.id === x.id); if (n < 0) dests.push(x); else dests[n] = x; close(); save(); panel(); }) }, 'Save')));
 }
@@ -875,6 +875,7 @@ eng.addEventListener('failure', (e) => {
   eng.stopFeed(where); hit.forEach((d) => studio.call('stopSink', d.id));
   toast(`${where === 'clip' ? 'Save clip' : hit.map((d) => d.name).join(' and ') || 'Replay'} could not start, because the graphics card has no free video encoder. Close other programs that record, stream or export video, then try again.`);
 });
+for (const t of document.querySelector('label:has(#monitor)').childNodes) if (t.nodeType === 3) t.data = os(t.data);
 $('pgm').append(eng.main.canvas); $('pvw').append(eng.pcanvas);
 $('ttype').append(...Object.entries(TRANSITIONS).map(([v, t]) => h('option', { value: v }, t)));
 $('ttype').onchange = (e) => { eng.set.transType = e.target.value; save(); };
@@ -892,18 +893,18 @@ const listenTo = guard(async () => {
   const hit = real.find((d) => d.label === listen.label);
   $('monitor').checked = listen.on;
   const using = hit?.label || (def ? plainName(def.label) : real[0]?.label || '');
-  const warn = !real.length ? 'Windows has no sound output. Connect speakers or headphones.'
-    : listen.label && !hit ? `"${listen.label}" is not connected, so the Windows default is used.`
+  const warn = !real.length ? os('Windows has no sound output. Connect speakers or headphones.')
+    : listen.label && !hit ? `"${listen.label}" is not connected, so the ${os('Windows')} default is used.`
     : /digital|spdif|s\/pdif|optical/i.test(using) ? 'This is an optical/digital socket. You will hear nothing unless a receiver is connected to it. Connect your speakers, headphones or audio interface, then choose it here.' : '';
   $('listen').replaceChildren(...(listen.on ? [
-    field('Listen on', pick({ '': 'Windows default' + (def ? ': ' + plainName(def.label) : ''), ...Object.fromEntries(real.map((d) => [d.label, d.label])) }, hit ? listen.label : '', (v) => { listen.label = v; listenTo(); save(); })),
+    field('Listen on', pick({ '': os('Windows default') + (def ? ': ' + plainName(def.label) : ''), ...Object.fromEntries(real.map((d) => [d.label, d.label])) }, hit ? listen.label : '', (v) => { listen.label = v; listenTo(); save(); })),
     warn ? h('p', { class: 'help warn' }, warn) : null].filter(Boolean) : []));
   await eng.setListen(listen.on && real.length > 0, hit?.deviceId || '');
 });
 $('monitor').onchange = (e) => { listen.on = e.target.checked; listenTo(); save(); };
 navigator.mediaDevices.addEventListener('devicechange', () => listenTo());
 document.addEventListener('keydown', (e) => {
-  if (e.target.matches('input:not([type=range]):not([type=checkbox]),textarea,select') || $('dlg').open || e.repeat || e.ctrlKey || e.altKey) return;
+  if (e.target.matches('input:not([type=range]):not([type=checkbox]),textarea,select') || $('dlg').open || e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
   const list = [...eng.inputs.values()];
   if (/^[1-9]$/.test(e.key)) { if (list[e.key - 1]) preview(list[e.key - 1].id); }
   else if (/^F[1-4]$/.test(e.key)) overlay(+e.key[1] - 1);

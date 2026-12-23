@@ -2,6 +2,9 @@
 import { drawThird, upgradeTitle } from './lowerthirds.js';
 import { GRADE, isGraded, process } from './grade.js';
 
+/** Texts are written for Windows. On a Mac this swaps in the right words. */
+export const os = (t) => (window.studio.mac ? t.replace(/Windows Firewall/g, 'the macOS firewall').replace(/\bWindows\b/g, 'macOS').replace(/\b([Tt]his|[Tt]he) PC\b/g, '$1 Mac') : t);
+
 export const TYPES = {
   camera: { label: 'Camera / capture card', live: true },
   screen: { label: 'Screen or window', live: true },
@@ -125,7 +128,7 @@ export async function openInput(i, onChange, ac) {
     const kind = i.type === 'camera' ? 'videoinput' : 'audioinput';
     const dev = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === kind);
     const hit = dev.find((d) => d.label === i.p.label) || (i.p.label ? null : dev[0]);
-    if (!hit) throw new Error(i.p.label ? `"${i.p.label}" is not connected` : `No ${i.type === 'camera' ? 'camera or capture card' : 'microphone'} found on this PC`);
+    if (!hit) throw new Error(i.p.label ? `"${i.p.label}" is not connected` : os(`No ${i.type === 'camera' ? 'camera or capture card' : 'microphone'} found on this PC`));
     const h = +i.p.res;
     await playStream(await navigator.mediaDevices.getUserMedia(i.type === 'camera'
       ? { video: { deviceId: { exact: hit.deviceId }, width: { ideal: Math.round(h * 16 / 9) }, height: { ideal: h }, frameRate: { ideal: +i.p.fps } } }
