@@ -72,7 +72,7 @@ try {
     const had = new Set(files());
     const live = await js(`Object.assign(E.set,${JSON.stringify(set)});E.resize();E.fpsReset();if(!window.tone){window.tone=(await app.add('media',{file:${JSON.stringify(tone)},loop:true},'Tone')).id}E.take(tone);app.setTab('live');
       const v=[...document.querySelectorAll('#panel label.check')].find(l=>l.innerText.includes('vertical')).querySelector('input');if(!v.checked)v.click();await app.record();await W(1500);const a=E.stats.late;await W(5000);
-      const o={fps:E.stats.fps,late:E.stats.late-a,ms:+E.stats.ms.toFixed(1),feeds:Object.fromEntries([...E.feeds].map(([k,f])=>[k,[f.mode,f.hw?'hardware':'software','skipped '+f.skipped,(f.rate/1e6).toFixed(1)+' Mbps']])),toast:document.getElementById('toast').textContent};if([...app.sinks.values()].some(s=>!['stopped','error'].includes(s.state)))await app.record();await W(2500);return o`);
+      const o={fps:E.stats.fps,late:E.stats.late-a,ms:+E.stats.ms.toFixed(1),feeds:Object.fromEntries([...E.feeds].map(([k,f])=>[k,[f.mode,f.hw?'hardware':'software','skipped '+f.skipped,(f.rate/1e6).toFixed(1)+' Mbps']])),sound:E.sound&&{lostMs:Math.round((E.sound.filled||0)/1000),dropped:E.sound.dropped||0,sentMs:Math.round((E.sound.sent||0)/1000)},toast:document.getElementById('toast').textContent};if([...app.sinks.values()].some(s=>!['stopped','error'].includes(s.state)))await app.record();await W(2500);return o`);
     const made = files().filter((f) => !had.has(f)), got = [];
     for (const f of made) got.push(await probe(path.join(rec, f)));
     must(got.length === 2 && got.every((g) => g.secs > 5 && !g.bad && g.streams.length === 2 && g.sound > -40 && g.streams[0][3] / g.secs > (soft ? 27 : 10)), 'recording is not right', { live, got });
@@ -81,6 +81,12 @@ try {
   await record('record 1080p H.264 and vertical', { res: 1080, codec: 'h264' });
   await record('record 1080p HEVC and vertical', { res: 1080, codec: 'hevc' }, true);
   await record('record 4K HEVC and vertical', { res: 2160, codec: 'hevc' }, true);
+
+  // Lost sound is replaced by silence to stay in step, so a recording can look complete and still have holes.
+  await check('sound arrives whole', async () => {
+    const r = await js(`Object.assign(E.set,{res:1080,codec:'h264'});E.resize();E.take(tone);const s=E.sound,a=s.filled||0,b=s.sent||0,d=s.dropped||0;await W(8000);return {lostMs:Math.round(((s.filled||0)-a)/1000),sentMs:Math.round(((s.sent||0)-b)/1000),dropped:(s.dropped||0)-d,context:E.ac?.state,rate:E.ac?.sampleRate}`);
+    must(r.sentMs > 7000 && r.lostMs < 400 && r.dropped < 10, 'sound has holes', r); return r;
+  });
 
   await check('data limit is followed', async () => {
     const r = await js(`Object.assign(E.set,{res:1080,codec:'h264',cap:8,quality:'best'});E.resize();E.take(tone);await E.startFeed('main');const f=E.feeds.get('main');await W(7000);const a=f.rate/1e6;E.set.cap=1.5;await W(9000);const b=f.rate/1e6,st=f.enc.state;E.stopFeed('main');E.set.cap=14;E.set.quality='balanced';return {mode:f.mode,before:+a.toFixed(2),after:+b.toFixed(2),st}`);
