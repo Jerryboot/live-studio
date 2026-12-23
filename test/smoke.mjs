@@ -29,6 +29,8 @@ async function check(name, fn, soft) {
   try { report[name] = await fn(); } catch (e) { report[name] = { problem: e.message }; if (!soft) failed.push(name); }
   console.log(`${report[name]?.problem ? (soft ? 'NOTE' : 'FAIL') : 'ok  '} ${name} (${((Date.now() - t) / 1000).toFixed(1)} s) ${JSON.stringify(report[name])}`);
 }
+/** A missing level means no sound at all. */
+const loud = (g) => g.sound !== null && g.sound > -40;
 const must = (ok, msg, v) => { if (!ok) throw new Error(`${msg}: ${JSON.stringify(v)}`); };
 
 const tone = path.join(media, 'tone.mp4');
@@ -75,7 +77,7 @@ try {
       const o={fps:E.stats.fps,late:E.stats.late-a,ms:+E.stats.ms.toFixed(1),feeds:Object.fromEntries([...E.feeds].map(([k,f])=>[k,[f.mode,f.hw?'hardware':'software','skipped '+f.skipped,(f.rate/1e6).toFixed(1)+' Mbps']])),sound:E.sound&&{lostMs:Math.round((E.sound.filled||0)/1000),dropped:E.sound.dropped||0,sentMs:Math.round((E.sound.sent||0)/1000)},toast:document.getElementById('toast').textContent};if([...app.sinks.values()].some(s=>!['stopped','error'].includes(s.state)))await app.record();await W(2500);return o`);
     const made = files().filter((f) => !had.has(f)), got = [];
     for (const f of made) got.push(await probe(path.join(rec, f)));
-    must(got.length === 2 && got.every((g) => g.secs > 5 && !g.bad && g.streams.length === 2 && g.sound > -40 && g.streams[0][3] / g.secs > (soft ? 27 : 10)), 'recording is not right', { live, got });
+    must(got.length === 2 && got.every((g) => g.secs > 5 && !g.bad && g.streams.length === 2 && loud(g) && g.streams[0][3] / g.secs > (soft ? 27 : 10)), 'recording is not right', { live, got });
     return { live, got };
   }, soft);
   await record('record 1080p H.264 and vertical', { res: 1080, codec: 'h264' });
@@ -95,13 +97,13 @@ try {
 
   await check('save clip', async () => {
     const r = await js('await W(1000);return app.saveClip(15)'), g = await probe(path.join(rec, 'Clips', r.file));
-    must(g.secs > 3 && !g.bad && g.streams[0][1] === 1080 && g.sound > -40, 'clip is not right', g); return g;
+    must(g.secs > 3 && !g.bad && g.streams[0][1] === 1080 && loud(g), 'clip is not right', g); return g;
   });
 
   await check('stream to a server', async () => {
     const f = path.join(work, 'received.mkv'), rx = tool('ffmpeg', ['-y', '-v', 'error', '-listen', '1', '-i', 'rtmp://127.0.0.1:19925/live/k', '-c', 'copy', f], 30000); await wait(800);
     const r = await js(`app.setDests([{id:'d1',name:'Test',kind:'rtmp',feed:'compat',url:'rtmp://127.0.0.1:19925/live/k',on:true}]);await app.begin(app.dests()[0]);await W(5000);const s=app.sinks.get('d1').state;await app.goLive();await W(1200);const e=app.sinks.get('d1').state;app.setDests([]);return [s,e]`);
-    await rx; const g = await probe(f); must(r[0] === 'live' && r[1] === 'stopped' && g.streams.length === 2 && g.sound > -40, 'stream is not right', { r, g }); return { r, g };
+    await rx; const g = await probe(f); must(r[0] === 'live' && r[1] === 'stopped' && g.streams.length === 2 && loud(g), 'stream is not right', { r, g }); return { r, g };
   });
 
   await check('network stream input', async () => {
