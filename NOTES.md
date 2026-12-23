@@ -1,16 +1,18 @@
-Download **LiveStudio-1.0.9-test.zip** below, extract it, then open LiveStudio.exe.
+Download **LiveStudio-1.0.10-test.zip** below, extract it, then open LiveStudio.exe.
 
-**New in 1.0.9**
-- Clicking an input, once or twice, only puts it in Preview. Take live, Cut and Transition put it on air. The phone remote works the same way.
-- Mixes: up to 4 live pictures, each with its own Preview and overlays. Send each to a screen, a stream or a recording.
-- Screens: plug in a projector, TV or LED wall and your output fills it. Choose what each screen shows in the new Outputs tab.
-- A clear message when the graphics card has no free video encoder.
-
-**Please test**
-- Screen output has only been tried with a simulated screen. Try it on your own projector or TV before a service.
+**New in 1.0.10**
+- Choose which mix each destination sends, with the Sends menu in the Go live tab. For example, YouTube can send Main while Facebook sends Mix 3.
+- Each destination has its own Go live and Stop buttons, so they can start and end at different times.
+- Go live later starts a destination by itself in 1 to 60 minutes, with a countdown you can cancel.
+- The Go live button at the top still starts every ticked destination together. While you are live, it stops them all.
 
 **Good to know**
-- Every mix has the same sound.
-- To stop a plugged-in screen from showing your output by itself, untick that in Outputs.
+- Keep Live Studio open during a countdown. Closing it cancels the timer.
+- To change the mix of a destination that is live, stop that destination first.
+- Each extra destination uses more upload.
+
+**Please test**
+- Separate starts have only been tried with test streams on one PC. Try yours with a private or unlisted stream first.
+- Screen output (HDMI) has only been tried with a simulated screen.
 
 **Updating:** to keep your inputs and settings, close Live Studio and copy the `data` folder from the old version into the new one. Never share that folder: it holds your stream keys.

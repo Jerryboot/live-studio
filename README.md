@@ -31,6 +31,7 @@ Windows may say "Windows protected your PC", because this test version is not si
 - **Video timeline**, under Preview. Drag the playhead to choose where a video starts, then take it live. To move a video that is already live, click it to show it in Preview too, or use the timeline in its Settings. Viewers see the change straight away.
 - **Mixes**. Press + Add mix above the monitors for up to 4 live pictures, each switched on its own. Send each one to a screen, a destination or a recording. All mixes share the same sound.
 - **Screens**, in the Outputs tab. Plug in a projector, TV or LED wall and your output fills it. Each screen can show the main show, another mix or one input.
+- **Separate starts**. Each destination has its own Go live button, a timer to start it later, and a Sends menu to choose its mix. The Go live button at the top starts every ticked one together.
 - **Internet drops**: unplug the internet for a minute during a private or unlisted test stream, then plug it back in. Live Studio should reconnect by itself. The time limit is in the Go live tab.
 - **Record one input with one sound**, in the Go live tab under Advanced recording. Tick the box, then choose a picture and a sound, and they are saved together in one file.
 - **Vertical 9:16 copy**, in the Go live tab under Recording. Video is centred and titles are refitted.
