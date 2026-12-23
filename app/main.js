@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, desktopCapturer, dialog, safeStorage, shell, session, Menu, screen, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, ipcMain, desktopCapturer, dialog, safeStorage, shell, session, Menu, screen, powerSaveBlocker, systemPreferences } = require('electron');
 const http = require('http');
 const fs = require('fs');
 const os = require('os');
@@ -9,8 +9,11 @@ const { spawn } = require('child_process');
 const { Sink } = require('./sink');
 const mkv = require('./mkv');
 
-const FFMPEG = path.join(__dirname, 'bin', 'ffmpeg.exe');
-const DATA = process.env.LIVESTUDIO_DATA || path.join(path.dirname(process.execPath), 'data');
+const MAC = process.platform === 'darwin';
+const bin = (name) => path.join(__dirname, 'bin', MAC ? name : name + '.exe');
+const FFMPEG = bin('ffmpeg');
+// A Mac app must not change its own files, so there the data goes in the usual Library folder.
+const DATA = process.env.LIVESTUDIO_DATA || (MAC ? path.join(app.getPath('appData'), 'Live Studio') : path.join(path.dirname(process.execPath), 'data'));
 fs.mkdirSync(DATA, { recursive: true });
 app.setPath('userData', path.join(DATA, 'profile'));
 const STATE = path.join(DATA, 'show.json');
@@ -18,7 +21,7 @@ const KEYS = path.join(DATA, 'keys.bin');
 
 const token = crypto.randomBytes(16).toString('hex');
 let win, port, quitting = false;
-let hasNvenc = true;
+let hasHw = true; // the graphics chip can encode H.264 for FFmpeg
 const media = new Map(); // id -> file path
 const nets = new Map(); // id -> {url, listen}
 const webs = new Map(); // id -> BrowserWindow
@@ -56,7 +59,8 @@ function serveNet(res, n) {
   const pre = [];
   if (/^rtsp/i.test(n.url)) pre.push('-rtsp_transport', 'tcp');
   if (n.listen && /^rtmp/i.test(n.url)) pre.push('-listen', '1');
-  const v = hasNvenc ? ['-c:v', 'h264_nvenc', '-preset', 'p4', '-tune', 'll', '-rc', 'vbr', '-cq', '19', '-b:v', '0', '-maxrate', '60M', '-bufsize', '60M']
+  const v = hasHw && MAC ? ['-c:v', 'h264_videotoolbox', '-realtime', '1', '-b:v', '25M']
+    : hasHw ? ['-c:v', 'h264_nvenc', '-preset', 'p4', '-tune', 'll', '-rc', 'vbr', '-cq', '19', '-b:v', '0', '-maxrate', '60M', '-bufsize', '60M']
     : ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', '18'];
   const p = spawn(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-analyzeduration', '1000000', '-probesize', '3000000', ...pre, '-i', n.url,
     '-map', '0:v:0?', '-map', '0:a:0?', ...v, '-pix_fmt', 'yuv420p', '-g', '30', '-bf', '0',
@@ -86,7 +90,7 @@ function startServer() {
 }
 
 // ---------- faces ----------
-// Uses the face finder built into Windows, in its own process. Pictures never leave this PC.
+// Uses the face finder built into Windows or macOS, in its own process. Pictures never leave this computer.
 let facer = null, faceFails = 0;
 function faces({ w, h, data }) {
   if (faceFails > 2) throw new Error('FACES: The face finder keeps stopping');
@@ -99,14 +103,14 @@ function faces({ w, h, data }) {
   });
 }
 function startFaces() {
-  const p = spawn(path.join(__dirname, 'bin', 'faces.exe'), [], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] }), f = { p, n: 0, wait: null };
+  const p = spawn(MAC ? bin('helper') : bin('faces'), MAC ? ['faces'] : [], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] }), f = { p, n: 0, wait: null };
   let buf = '', why = '';
   p.stdin.on('error', () => {}); p.stdout.setEncoding('utf8');
   p.stdout.on('data', (d) => {
     buf += d; const l = buf.split(/\r?\n/); buf = l.pop();
     for (const s of l) {
       if (s === 'ready') continue;
-      if (/^(error|unsupported)/.test(s)) { why = 'FACES: This version of Windows has no face finder'; continue; }
+      if (/^(error|unsupported)/.test(s)) { why = `FACES: This version of ${MAC ? 'macOS' : 'Windows'} has no face finder`; continue; }
       const [id, ...b] = s.split(' ');
       if (f.wait?.id === +id) { faceFails = 0; const x = f.wait; f.wait = null; x.ok(b.map((v) => v.split(',').map(Number))); }
     }
@@ -116,13 +120,19 @@ function startFaces() {
   return f;
 }
 // ---------- NDI ----------
-const NDI_EXE = path.join(__dirname, 'bin', 'ndi.exe');
+const NDI_EXE = bin('ndi');
 const ndis = new Map(); // id -> process
 let ndiFinder = null, ndiNames = [];
-/** Uses the NDI runtime already installed on this PC (NDI Tools, vMix and others include it). */
+/** Uses the NDI runtime already installed on this computer (NDI Tools, vMix and others include it). */
 function ndiDll() {
   const pf = [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(Boolean);
   const dirs = ['NDI_RUNTIME_DIR_V6', 'NDI_RUNTIME_DIR_V5', 'NDI_RUNTIME_DIR_V4'].map((k) => process.env[k]).filter(Boolean);
+  if (MAC) {
+    const list = (d) => { try { return fs.readdirSync(d); } catch { return []; } };
+    dirs.push('/usr/local/lib', '/Library/NDI SDK for Apple/lib/macOS', ...list('/Applications').filter((a) => /^NDI.*\.app$/.test(a)).map((a) => path.join('/Applications', a, 'Contents', 'Frameworks')));
+    for (const d of dirs) { const f = list(d).filter((x) => /^libndi(\.\d+)*\.dylib$/.test(x)).sort((a, b) => a.length - b.length)[0]; if (f) return path.join(d, f); }
+    throw new Error('NDI is not installed on this Mac. Install the free NDI Tools from ndi.video, then try again.');
+  }
   for (const p of pf) {
     dirs.push(path.join(p, 'NDI', 'NDI 6 Runtime', 'v6'), path.join(p, 'NDI', 'NDI 6 Tools', 'Runtime'), path.join(p, 'NDI', 'NDI 5 Runtime', 'v5'), path.join(p, 'NDI', 'NDI 5 Tools', 'Runtime'), path.join(p, 'vMix', 'ndi', 'x64'));
   }
@@ -210,7 +220,7 @@ function watchScreens() {
   let t;
   const tell = () => { clearTimeout(t); t = setTimeout(() => { if (win && !win.isDestroyed()) send('displays', displays()); }, 400); };
   screen.on('display-added', tell);
-  // Closed at once, because Windows would otherwise move it on top of the operator's screen.
+  // Closed at once, because the system would otherwise move it on top of the operator's screen.
   screen.on('display-removed', (_e, d) => { closeScreen(String(d.id)); tell(); });
   screen.on('display-metrics-changed', () => { for (const d of shows()) { const w = outWins.get(String(d.id)); if (w && !w.isDestroyed()) w.setBounds(d.bounds); } tell(); });
   win.on('moved', tell);
@@ -239,8 +249,13 @@ function watchScreens() {
     w.showInactive(); fit();
   });
 }
-/** Asks Windows to extend the desktop onto the other screen instead of copying it. */
+/** Asks the system to extend the desktop onto the other screen instead of copying it. */
 function extendDesktop() {
+  if (MAC) return new Promise((ok, no) => {
+    const p = spawn(bin('helper'), ['extend'], { stdio: 'ignore' });
+    const bad = () => no(new Error('macOS found no second screen to extend to. Check that the cable is in and the screen is on. You can also choose it in System Settings, under Displays.'));
+    p.on('error', bad); p.on('close', () => setTimeout(() => (shows().length > 1 ? ok() : bad()), 2500));
+  });
   const code = 'Add-Type -Namespace L -Name D -MemberDefinition \'[DllImport("user32.dll")] public static extern int SetDisplayConfig(uint a, IntPtr b, uint c, IntPtr d, uint f);\'; exit [L.D]::SetDisplayConfig(0,[IntPtr]::Zero,0,[IntPtr]::Zero,0x84)';
   return new Promise((ok, no) => {
     const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', code], { windowsHide: true });
@@ -266,13 +281,16 @@ const api = {
   saveShow(s) { writeAtomic(STATE, JSON.stringify(s, null, 1)); },
   keyInfo() { const k = loadKeys(); return Object.fromEntries(Object.keys(k).map((i) => [i, !!k[i]])); },
   setKey({ id, key }) {
-    if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows encryption is unavailable, so the key was not saved.');
+    if (!safeStorage.isEncryptionAvailable()) throw new Error(`${MAC ? 'The Mac Keychain' : 'Windows encryption'} is unavailable, so the key was not saved.`);
     const k = loadKeys();
     if (key) k[id] = key; else delete k[id];
     writeAtomic(KEYS, safeStorage.encryptString(JSON.stringify(k)));
   },
   async sources() {
-    const s = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 240, height: 135 } });
+    const get = () => desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 240, height: 135 } });
+    // Asking for the list is also what makes macOS show its permission question.
+    const s = MAC ? await get().catch(() => []) : await get();
+    if (MAC && systemPreferences.getMediaAccessStatus('screen') !== 'granted') throw new Error('macOS must allow this first. Open System Settings, Privacy & Security, Screen Recording, turn on Live Studio, then reopen it.');
     return s.map((x) => ({ id: x.id, name: x.name, thumb: x.thumbnail.toDataURL() }));
   },
   async pickFiles() {
@@ -350,12 +368,12 @@ const api = {
     }
     const s = new Sink({ id, feed, kind, target, holdMs: Math.max(0, +hold || 0) * 6e4 }, {
       ffmpeg: FFMPEG,
-      status: (v) => { send('sink', v); if (v.state === 'stopped' || (v.state === 'error')) sinks.delete(id); },
+      status: (v) => { send('sink', v); if (v.state === 'stopped' || (v.state === 'error')) { sinks.delete(id); stayAwake(); } },
       needKey: (f) => send('need-key', f),
       congested: (f) => send('congested', f),
       silent: (f) => send('line-silent', f),
     });
-    sinks.set(id, s);
+    sinks.set(id, s); stayAwake();
     if (headers.has(feed)) s.setHeader(headers.get(feed));
   },
   async stopSink(id) { const s = sinks.get(id); if (s) await s.stop(); },
@@ -395,6 +413,13 @@ const api = {
   openRecordings() { fs.mkdirSync(recDir(), { recursive: true }); return shell.openPath(recDir()); },
 };
 
+/** A laptop left alone must not fall asleep in the middle of a stream or recording. */
+let working = null;
+function stayAwake() {
+  if (sinks.size && working === null) working = powerSaveBlocker.start('prevent-app-suspension');
+  else if (!sinks.size && working !== null) { powerSaveBlocker.stop(working); working = null; }
+}
+
 function wire() {
   const own = (e) => e.sender === win?.webContents && e.senderFrame === win.webContents.mainFrame;
   ipcMain.handle('api', async (e, name, arg) => {
@@ -418,23 +443,29 @@ function wire() {
   ipcMain.on('remote-state', (e, s) => { if (own(e)) remoteState = s; });
 }
 
-function detectNvenc() {
-  const p = spawn(FFMPEG, ['-loglevel', 'quiet', '-f', 'lavfi', '-i', 'color=s=640x360:r=30', '-frames:v', '2', '-c:v', 'h264_nvenc', '-f', 'null', '-'], { windowsHide: true });
-  p.on('close', (c) => { hasNvenc = c === 0; });
-  p.on('error', () => { hasNvenc = false; });
+function detectHw() {
+  const p = spawn(FFMPEG, ['-loglevel', 'quiet', '-f', 'lavfi', '-i', 'color=s=640x360:r=30', '-frames:v', '2', '-c:v', MAC ? 'h264_videotoolbox' : 'h264_nvenc', '-f', 'null', '-'], { windowsHide: true });
+  p.on('close', (c) => { hasHw = c === 0; });
+  p.on('error', () => { hasHw = false; });
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => { if (win) { win.restore(); win.focus(); } });
   app.whenReady().then(async () => {
-    Menu.setApplicationMenu(null);
-    detectNvenc();
+    // On a Mac, copy, paste and quit only work when the app has a menu.
+    Menu.setApplicationMenu(MAC ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { label: 'Window', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { role: 'togglefullscreen' }] }]) : null);
+    detectHw();
     await startServer();
     wire();
     const origin = `http://127.0.0.1:${port}`;
     const allow = (wc, perm) => wc === win?.webContents && ['media', 'display-capture', 'speaker-selection', 'fullscreen'].includes(perm);
-    session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => cb(allow(wc, perm)));
+    session.defaultSession.setPermissionRequestHandler(async (wc, perm, cb, d) => {
+      if (!allow(wc, perm)) return cb(false);
+      // macOS asks the person the first time a camera or microphone is used.
+      if (MAC && perm === 'media') for (const t of d.mediaTypes || []) if (!(await systemPreferences.askForMediaAccess(t === 'video' ? 'camera' : 'microphone').catch(() => false))) return cb(false);
+      cb(true);
+    });
     session.defaultSession.setPermissionCheckHandler((wc, perm) => allow(wc, perm));
     const ws = session.fromPartition('websource');
     ws.setPermissionRequestHandler((_w, _p, cb) => cb(false));
@@ -460,5 +491,9 @@ else {
     app.emit('studio-ready', win);
   });
   app.on('window-all-closed', () => app.quit());
-  app.on('before-quit', () => { quitting = true; stopRemote(); if (ndiFinder) ndiFinder.kill(); if (facer) facer.p.kill(); for (const id of [...nets.keys(), ...webs.keys(), ...ndis.keys()]) api.closeInput(id); });
+  app.on('before-quit', (e) => {
+    // Cmd+Q comes here first, so it goes through the same questions and tidy finish as closing the window.
+    if (MAC && !quitting && win && !win.isDestroyed()) { e.preventDefault(); win.close(); return; }
+    quitting = true; stopRemote(); if (ndiFinder) ndiFinder.kill(); if (facer) facer.p.kill(); for (const id of [...nets.keys(), ...webs.keys(), ...ndis.keys()]) api.closeInput(id);
+  });
 }
