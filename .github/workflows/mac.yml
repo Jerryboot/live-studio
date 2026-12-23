@@ -1,0 +1,80 @@
+name: Build Mac test version
+# Runs on a real Apple Silicon Mac: puts the app together from this code plus the official Electron
+# and FFmpeg downloads, uses it, and publishes it only when PUBLISH is yes and every required check passes.
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/mac.yml']
+permissions:
+  contents: write
+env:
+  V: 1.1.0
+  PUBLISH: 'no'
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble
+        run: |
+          set -euo pipefail
+          test "$(jq -r .version app/package.json)" = "$V"
+          sw_vers; sysctl -n machdep.cpu.brand_string; mkdir -p dl out work
+          FF=https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1
+          curl -fsSL --retry 3 -o dl/electron.zip https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-darwin-arm64.zip
+          curl -fsSL --retry 3 -o dl/ffmpeg.zip $FF/ffmpeg.zip
+          curl -fsSL --retry 3 -o dl/ffprobe.zip $FF/ffprobe.zip
+          shasum -a 256 -c <<'END'
+          4b70082b29acbb746d1a0d4f20290ca7f988f2c07a29a2082b2b3b88bac79b1e  dl/electron.zip
+          1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1  dl/ffmpeg.zip
+          6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd  dl/ffprobe.zip
+          END
+          ditto -xk dl/electron.zip dl/electron
+          APP="out/Live Studio.app"; mv dl/electron/Electron.app "$APP"
+          R="$APP/Contents/Resources"; rm -f "$R/default_app.asar"; cp -R app "$R/app"; rm -f "$R/app/bin/"*.exe
+          unzip -q -j dl/ffmpeg.zip -d "$R/app/bin"; unzip -q -j dl/ffprobe.zip -d "$R/app/bin"
+          swiftc -O -target arm64-apple-macos13.0 app/native/helper.swift -o "$R/app/bin/helper"
+          clang -O3 -Wall -Wextra -arch arm64 -mmacosx-version-min=13.0 app/native/ndi.c -o "$R/app/bin/ndi"
+          chmod +x "$R/app/bin/"{ffmpeg,ffprobe,helper,ndi}
+          mv "$APP/Contents/MacOS/Electron" "$APP/Contents/MacOS/LiveStudio"
+          P="$APP/Contents/Info.plist"; set_() { plutil -replace "$1" -string "$2" "$P"; }
+          set_ CFBundleExecutable LiveStudio; set_ CFBundleIdentifier io.github.jerryboot.livestudio
+          set_ CFBundleName "Live Studio"; set_ CFBundleDisplayName "Live Studio"; set_ CFBundleShortVersionString "$V"; set_ CFBundleVersion "$V"
+          set_ NSCameraUsageDescription "Live Studio shows your cameras and capture cards in your show."
+          set_ NSMicrophoneUsageDescription "Live Studio adds your microphones and audio devices to your show."
+          set_ NSLocalNetworkUsageDescription "Live Studio finds NDI sources and lets your phone control the show."
+          plutil -replace NSBonjourServices -json '["_ndi._tcp"]' "$P"
+          echo "Needs macOS $(plutil -extract LSMinimumSystemVersion raw "$P") or newer"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+          "$R/app/bin/ffmpeg" -hide_banner -version | head -1
+      - name: Use the app and check the results
+        run: |
+          set -euo pipefail
+          mkdir -p dl/ndi; clang -dynamiclib -arch arm64 test/fakendi.c -o dl/ndi/libndi.dylib
+          # A NASA portrait (public domain), used only to check that faces are found.
+          curl -fsSL --retry 3 -o dl/face.png https://raw.githubusercontent.com/scikit-image/scikit-image/v0.24.0/skimage/data/astronaut.png
+          APP="$PWD/out/Live Studio.app"
+          SMOKE_FACE="$PWD/dl/face.png" SMOKE_NDI="$PWD/dl/ndi" node test/smoke.mjs "$APP/Contents/MacOS/LiveStudio" "$APP/Contents/Resources/app/bin" "$PWD/work"
+          codesign --verify --deep --strict "$APP"
+      - name: Pack
+        run: ditto -c -k --keepParent "out/Live Studio.app" "LiveStudio-$V-mac-test.zip"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: check-results
+          path: |
+            work/report.json
+            work/*.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-app
+          path: LiveStudio-*-mac-test.zip
+          if-no-files-found: ignore
+      - name: Publish the release
+        if: env.PUBLISH == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v$V-mac-test" "LiveStudio-$V-mac-test.zip" --prerelease --target "$GITHUB_SHA" --title "Live Studio $V for Mac, test version" --notes-file NOTES-mac.md
