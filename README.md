@@ -1,10 +1,10 @@
 # Live Studio
 
-Live streaming and recording software for Windows: up to 4K, with several destinations at once.
+Live streaming and recording software for Windows and Mac: up to 4K, with several destinations at once.
 
 This is a **test version**. Please try it before using it for a real show.
 
-## Install
+## Install on Windows
 
 1. Download the newest `LiveStudio` zip from **Releases** (not the green "Code" button).
 2. Right-click the zip, choose **Extract All**, and pick a normal folder such as Documents. Do not use Program Files.
@@ -14,9 +14,19 @@ Windows may say "Windows protected your PC", because this test version is not si
 
 **Updating:** extract the new version to a new folder. To keep your inputs and settings, close Live Studio and copy the `data` folder from the old version into the new one.
 
+## Install on a Mac
+
+For Macs with an Apple chip (M1 or newer). Intel Macs are not supported yet.
+
+1. Download the newest `LiveStudio-...-mac-test.zip` from **Releases** and double-click it.
+2. Drag **Live Studio** into **Applications**, then open it.
+3. macOS will block it the first time, because this test version is not registered with Apple. Only continue if you got the file from this page: open **System Settings**, choose **Privacy & Security**, scroll down and click **Open Anyway**.
+4. Allow the camera, microphone, local network and screen recording when asked, if you want to use them. After allowing screen recording, reopen Live Studio.
+
+Your inputs, settings and saved keys are in `Library/Application Support/Live Studio` in your home folder, so they stay when you replace the app. On a Mac, the computer's own sound cannot be captured with a screen yet.
 ## What you need
 
-- Windows 10 or 11, 64-bit.
+- Windows 10 or 11, 64-bit, or a Mac with an Apple chip.
 - For 4K, a recent graphics card with HEVC or AV1 encoding. It has only been tested on an NVIDIA RTX 5070 Ti so far.
 - For NDI input, the free NDI Tools from ndi.video, or vMix. Everything else works without it.
 
@@ -48,6 +58,6 @@ Say what you clicked, what happened, your Windows version and your graphics card
 
 ## Included software
 
-- FFmpeg (GPL), run as a separate program: https://ffmpeg.org. Builds: https://www.gyan.dev/ffmpeg/builds/. Its licence is in `resources/app/bin/LICENSE`.
+- FFmpeg (GPL), run as a separate program: https://ffmpeg.org. Builds: https://www.gyan.dev/ffmpeg/builds/ for Windows, https://ffmpeg.martin-riedl.de for Mac. Its licence is in `resources/app/bin/LICENSE`.
 - Electron (MIT) and Chromium: see `LICENSE` and `LICENSES.chromium.html` in the download.
 - NDI is a registered trademark of Vizrt NDI AB. The NDI runtime is not included.
