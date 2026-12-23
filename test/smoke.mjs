@@ -1,0 +1,137 @@
+// Opens the finished app like a new user would, uses it, and checks what comes out.
+// node smoke.mjs <app executable> <folder with ffmpeg and ffprobe> <empty work folder>
+// SMOKE_FACE: a picture or video with one or more faces. SMOKE_NDI: folder with a test NDI library.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const [exe, bin, work] = process.argv.slice(2), MAC = process.platform === 'darwin', X = MAC ? '' : '.exe';
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const rec = path.join(work, 'rec'), media = path.join(work, 'media'); fs.mkdirSync(media, { recursive: true });
+const tool = (name, args, ms = 60000) => new Promise((ok) => {
+  const p = spawn(path.join(bin, name + X), args, { windowsHide: true }), out = []; let err = '';
+  const t = setTimeout(() => p.kill(), ms);
+  p.stdout.on('data', (d) => out.push(d)); p.stderr.on('data', (d) => (err += d));
+  p.on('error', (e) => { clearTimeout(t); ok({ code: -1, out: Buffer.alloc(0), err: e.message }); });
+  p.on('close', (code) => { clearTimeout(t); ok({ code, out: Buffer.concat(out), err }); });
+});
+const probe = async (f) => {
+  const q = await tool('ffprobe', ['-v', 'error', '-count_packets', '-show_entries', 'stream=codec_name,width,height,nb_read_packets:format=duration', '-of', 'json', f]);
+  const j = JSON.parse(q.out.toString() || '{}'), bad = (await tool('ffmpeg', ['-v', 'error', '-i', f, '-f', 'null', '-'])).err.trim();
+  const vol = /mean_volume: ([-\d.]+)/.exec((await tool('ffmpeg', ['-hide_banner', '-i', f, '-vn', '-af', 'volumedetect', '-f', 'null', '-'])).err);
+  return { file: path.basename(f), streams: (j.streams || []).map((s) => [s.codec_name, s.width, s.height, +s.nb_read_packets].filter((x) => x !== undefined)), secs: +(+j.format?.duration || 0).toFixed(1), sound: vol ? +vol[1] : null, bad: bad.slice(0, 200), mb: +(fs.statSync(f).size / 1e6).toFixed(2) };
+};
+
+const report = {}, failed = [];
+/** Runs one check. A soft one is reported, but does not fail the build. */
+async function check(name, fn, soft) {
+  const t = Date.now();
+  try { report[name] = await fn(); } catch (e) { report[name] = { problem: e.message }; if (!soft) failed.push(name); }
+  console.log(`${report[name]?.problem ? (soft ? 'NOTE' : 'FAIL') : 'ok  '} ${name} (${((Date.now() - t) / 1000).toFixed(1)} s) ${JSON.stringify(report[name])}`);
+}
+const must = (ok, msg, v) => { if (!ok) throw new Error(`${msg}: ${JSON.stringify(v)}`); };
+
+const tone = path.join(media, 'tone.mp4');
+must((await tool('ffmpeg', ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=1920x1080:r=30', '-f', 'lavfi', '-i', 'sine=440:r=48000', '-t', '6', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', tone])).code === 0, 'test video', tone);
+let face = process.env.SMOKE_FACE;
+if (face && /\.(png|jpe?g)$/i.test(face)) { const f = path.join(media, 'face.mp4'); await tool('ffmpeg', ['-y', '-v', 'error', '-loop', '1', '-i', face, '-t', '4', '-r', '30', '-vf', 'scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:200:0', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', f]); face = f; }
+
+const env = { ...process.env, LIVESTUDIO_HIDDEN: '1', LIVESTUDIO_DATA: path.join(work, 'data'), LIVESTUDIO_REC: rec, LIVESTUDIO_REMOTE_PORT: '18978', ...(process.env.SMOKE_NDI ? { NDI_RUNTIME_DIR_V6: process.env.SMOKE_NDI } : {}) };
+delete env.ELECTRON_RUN_AS_NODE;
+const app = spawn(exe, ['--remote-debugging-port=19334', '--remote-allow-origins=*'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+let log = '', gone = null; app.stdout.on('data', (d) => (log += d)); app.stderr.on('data', (d) => (log += d)); app.on('close', (c, s) => { gone = [c, s]; });
+let ws, n = 0; const calls = new Map();
+const cdp = (method, params = {}, ms = 40000) => new Promise((ok, no) => {
+  const id = ++n, t = setTimeout(() => { calls.delete(id); no(new Error('no answer in ' + ms / 1000 + ' s')); }, ms);
+  calls.set(id, (m) => { clearTimeout(t); m.error ? no(new Error(m.error.message)) : ok(m.result); }); ws.send(JSON.stringify({ id, method, params }));
+});
+const js = async (code, ms) => {
+  const r = await cdp('Runtime.evaluate', { expression: `(async()=>{const W=ms=>new Promise(r=>setTimeout(r,ms)),E=app.eng;${code}})()`, awaitPromise: true, returnByValue: true }, ms);
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description?.split('\n')[0] || r.exceptionDetails.text);
+  return r.result.value;
+};
+const shot = async (name) => fs.writeFileSync(path.join(work, name + '.png'), Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+const files = () => (fs.existsSync(rec) ? fs.readdirSync(rec, { recursive: true }).map(String).filter((f) => f.endsWith('.mp4')) : []);
+
+try {
+  await check('opens', async () => {
+    for (let k = 0; k < 60 && !ws; k++) {
+      await wait(500); if (gone) break;
+      const l = await fetch('http://127.0.0.1:19334/json').then((r) => r.json()).catch(() => []), p = l.find((x) => x.type === 'page');
+      if (p) { ws = new WebSocket(p.webSocketDebuggerUrl); await new Promise((r, no) => { ws.onopen = r; ws.onerror = no; }); ws.onmessage = (e) => { const m = JSON.parse(e.data); calls.get(m.id)?.(m); calls.delete(m.id); }; }
+    }
+    must(ws, 'the app did not open', { gone, log: log.slice(-600) });
+    for (let k = 0; k < 40; k++) { if ((await cdp('Runtime.evaluate', { expression: '!!window.app' })).result.value) break; await wait(300); }
+    return js('await W(1500);return {inputs:[...E.inputs.values()].map(i=>i.name),fps:E.stats.fps}');
+  });
+  if (!ws) throw new Error('not running');
+
+  await check('encoders', () => js(`const o={};for(const [k,c] of Object.entries(app.CODECS))for(const [w,h] of [[3840,2160],[1920,1080],[1080,1920]])for(const [m,hw] of [['quantizer','prefer-hardware'],['variable','prefer-hardware'],['variable','no-preference']]){const s=await VideoEncoder.isConfigSupported({codec:c.str,width:w,height:h,framerate:30,latencyMode:'realtime',bitrateMode:m,hardwareAcceleration:hw,...(m==='variable'?{bitrate:8e6}:{})}).catch(()=>({}));(o[k+' '+w+'x'+h]||=[]).push(s.supported?m[0]+(hw[0]==='p'?'H':'S'):'-')}return Object.fromEntries(Object.entries(o).map(([k,v])=>[k,v.join(' ')]))`));
+
+  const record = (name, set, soft) => check(name, async () => {
+    const had = new Set(files());
+    const live = await js(`Object.assign(E.set,${JSON.stringify(set)});E.resize();E.fpsReset();if(!window.tone){window.tone=(await app.add('media',{file:${JSON.stringify(tone)},loop:true},'Tone')).id}E.take(tone);app.setTab('live');
+      const v=[...document.querySelectorAll('#panel label.check')].find(l=>l.innerText.includes('vertical')).querySelector('input');if(!v.checked)v.click();await app.record();await W(1500);const a=E.stats.late;await W(5000);
+      const o={fps:E.stats.fps,late:E.stats.late-a,ms:+E.stats.ms.toFixed(1),feeds:Object.fromEntries([...E.feeds].map(([k,f])=>[k,[f.mode,f.hw?'hardware':'software','skipped '+f.skipped,(f.rate/1e6).toFixed(1)+' Mbps']])),toast:document.getElementById('toast').textContent};if([...app.sinks.values()].some(s=>!['stopped','error'].includes(s.state)))await app.record();await W(2500);return o`);
+    const made = files().filter((f) => !had.has(f)), got = [];
+    for (const f of made) got.push(await probe(path.join(rec, f)));
+    must(got.length === 2 && got.every((g) => g.secs > 5 && !g.bad && g.streams.length === 2 && g.sound > -40 && g.streams[0][3] / g.secs > (soft ? 27 : 10)), 'recording is not right', { live, got });
+    return { live, got };
+  }, soft);
+  await record('record 1080p H.264 and vertical', { res: 1080, codec: 'h264' });
+  await record('record 1080p HEVC and vertical', { res: 1080, codec: 'hevc' }, true);
+  await record('record 4K HEVC and vertical', { res: 2160, codec: 'hevc' }, true);
+
+  await check('data limit is followed', async () => {
+    const r = await js(`Object.assign(E.set,{res:1080,codec:'h264',cap:8,quality:'best'});E.resize();E.take(tone);await E.startFeed('main');const f=E.feeds.get('main');await W(7000);const a=f.rate/1e6;E.set.cap=1.5;await W(9000);const b=f.rate/1e6,st=f.enc.state;E.stopFeed('main');E.set.cap=14;E.set.quality='balanced';return {mode:f.mode,before:+a.toFixed(2),after:+b.toFixed(2),st}`);
+    must(r.st === 'configured' && r.after < 2.4 && r.after < r.before, 'the limit had no effect', r); return r;
+  });
+
+  await check('save clip', async () => {
+    const r = await js('await W(1000);return app.saveClip(15)'), g = await probe(path.join(rec, 'Clips', r.file));
+    must(g.secs > 3 && !g.bad && g.streams[0][1] === 1080 && g.sound > -40, 'clip is not right', g); return g;
+  });
+
+  await check('stream to a server', async () => {
+    const f = path.join(work, 'received.mkv'), rx = tool('ffmpeg', ['-y', '-v', 'error', '-listen', '1', '-i', 'rtmp://127.0.0.1:19925/live/k', '-c', 'copy', f], 30000); await wait(800);
+    const r = await js(`app.setDests([{id:'d1',name:'Test',kind:'rtmp',feed:'compat',url:'rtmp://127.0.0.1:19925/live/k',on:true}]);await app.begin(app.dests()[0]);await W(5000);const s=app.sinks.get('d1').state;await app.goLive();await W(1200);const e=app.sinks.get('d1').state;app.setDests([]);return [s,e]`);
+    await rx; const g = await probe(f); must(r[0] === 'live' && r[1] === 'stopped' && g.streams.length === 2 && g.sound > -40, 'stream is not right', { r, g }); return { r, g };
+  });
+
+  await check('network stream input', async () => {
+    const tx = spawn(path.join(bin, 'ffmpeg' + X), ['-v', 'error', '-re', '-stream_loop', '-1', '-i', tone, '-c', 'copy', '-f', 'mpegts', '-listen', '1', 'http://127.0.0.1:19926/s'], { windowsHide: true, stdio: 'ignore' });
+    try {
+      await wait(800);
+      const r = await js(`const i=await app.add('net',{url:'http://127.0.0.1:19926/s',listen:false},'Net');for(let k=0;k<40&&!(i.el?.videoWidth);k++)await W(300);await W(1500);const o={size:[i.el?.videoWidth,i.el?.videoHeight],lvl:Math.round(i.node?.lvl??-99),status:i.status};await app.remove(i);return o`);
+      must(r.size[0] === 1920 && r.lvl > -50, 'no picture or sound', r); return r;
+    } finally { tx.kill(); }
+  });
+
+  if (face) await check('follow a face', async () => {
+    const r = await js(`const i=await app.add('media',{file:${JSON.stringify(face)},loop:true},'Face');E.set.follow=true;E.take(i.id);await W(6000);const f=E.follower,v=f.view(i),o={error:f.error||'',faces:(v?.people||[]).map(p=>[+p.x.toFixed(2),+p.y.toFixed(2),+p.w.toFixed(2)]),frame:i.cam};E.take(tone);await W(300);await app.remove(i);return o`);
+    must(!r.error && r.faces.length, 'no face found', r); return r;
+  });
+
+  if (process.env.SMOKE_NDI) await check('NDI input', async () => {
+    const r = await js(`let l=[];for(let k=0;k<20&&!l.length;k++){l=await studio.call('ndiSources');await W(300)}const i=await app.add('ndi',{source:l[0],low:false},'NDI');await W(3000);const c=new OffscreenCanvas(2,2).getContext('2d');if(i.el)c.drawImage(i.el,0,0,2,2);const o={list:l,size:[i.el?.displayWidth,i.el?.displayHeight],px:[...c.getImageData(0,0,1,1).data].slice(0,3),lvl:Math.round(i.node?.lvl??-99),status:i.status,gaps:i.gaps};await app.remove(i);return o`);
+    must(r.size[0] === 1280 && r.px[0] > 200 && r.px[1] < 60 && r.lvl > -30, 'NDI is not right', r); return r;
+  });
+
+  await check('mixes and web page input', async () => {
+    const r = await js(`app.addMix();const m=E.mixes[1];m.take([...E.inputs.values()].find(i=>i.type==='test').id);const i=await app.add('web',{url:'http://127.0.0.1:19334/json/version',w:1280,h:720},'Web');await W(2500);const o={mix:[E.main.pgm===tone,m.pgm!==tone],web:[i.el?.width,i.el?.height,i.status||''],screens:(await studio.call('displays')).length};await app.remove(i);app.removeMix(m);return o`);
+    must(r.mix[0] && r.mix[1] && r.web[0] >= 1280 && r.screens > 0, 'not right', r); return r;
+  });
+
+  await check('wording', async () => {
+    const r = await js(`const o={};for(const t of ['live','input','out','data','more']){app.setTab(t);await W(150);const x=document.body.innerText.match(/[^.\\n]*\\b(Windows|macOS|this PC|this Mac)\\b[^.\\n]*/g)||[];o[t]=x.length;(o.all||=new Set()),x.forEach(s=>o.all.add(s.trim()))}o.all=[...o.all];app.setTab('live');return o`);
+    must(!r.all.some((s) => (MAC ? /Windows|this PC/ : /macOS|this Mac/).test(s)), 'wrong system named', r.all); return r.all;
+  });
+  await check('screens list', () => js(`return (await studio.call('sources')).length`), true);
+  await check('picture of the app', async () => { await cdp('Emulation.setDeviceMetricsOverride', { width: 1470, height: 890, deviceScaleFactor: 1, mobile: false }); await wait(600); await shot('app'); await js(`app.setTab('out')`); await wait(300); await shot('outputs'); return 'saved'; }, true);
+  await check('save a stream key', async () => { const r = await js(`await studio.call('setKey',{id:'zz',key:'test-value'});const a=await studio.call('keyInfo');await studio.call('setKey',{id:'zz',key:''});return a`, 15000); must(r.zz, 'not saved', r); const raw = fs.readFileSync(path.join(work, 'data', 'keys.bin')); must(!raw.includes('test-value'), 'stored in the open', 1); return 'saved, encrypted'; }, true);
+  if (MAC) await check('quit finishes tidily', async () => { app.kill('SIGTERM'); for (let k = 0; k < 40 && !gone; k++) await wait(250); must(gone && gone[0] === 0, 'did not close', gone); return gone; });
+} catch (e) { failed.push('stopped early: ' + e.message); }
+if (!gone) app.kill('SIGKILL');
+fs.writeFileSync(path.join(work, 'report.json'), JSON.stringify({ failed, report, log: log.slice(-3000) }, null, 1));
+console.log(failed.length ? 'FAILED: ' + failed.join(', ') : 'ALL REQUIRED CHECKS PASSED');
+process.exit(failed.length ? 1 : 0);
