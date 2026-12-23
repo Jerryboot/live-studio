@@ -12,7 +12,12 @@ env:
   PUBLISH: 'no'
 jobs:
   build:
-    runs-on: macos-latest
+    # Two systems, because GitHub often has no free Mac of one kind.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -63,18 +68,18 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: check-results
+          name: check-results-${{ matrix.os }}
           path: |
             work/report.json
             work/*.png
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: mac-app
+          name: mac-app-${{ matrix.os }}
           path: LiveStudio-*-mac-test.zip
           if-no-files-found: ignore
       - name: Publish the release
-        if: env.PUBLISH == 'yes'
+        if: env.PUBLISH == 'yes' && matrix.os == 'macos-15'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "v$V-mac-test" "LiveStudio-$V-mac-test.zip" --prerelease --target "$GITHUB_SHA" --title "Live Studio $V for Mac, test version" --notes-file NOTES-mac.md
