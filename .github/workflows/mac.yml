@@ -1,5 +1,5 @@
 name: Build Mac test version
-# Runs on real Macs, Apple chip and Intel: puts the app together from this code plus the official Electron
+# Runs on real Apple Silicon Macs: puts the app together from this code plus the official Electron
 # and FFmpeg downloads, uses it, and publishes it only when PUBLISH is yes and every required check passes.
 on:
   workflow_dispatch:
@@ -9,7 +9,7 @@ permissions:
   contents: write
 env:
   V: 1.1.0
-  PUBLISH: 'no'
+  PUBLISH: 'yes'
 jobs:
   build:
     # Two systems, because GitHub often has no free Mac of one kind.
@@ -19,7 +19,6 @@ jobs:
         include:
           - { os: macos-26, arch: arm64, electron: arm64, ff: arm64/1795207104_9.1, sumE: 4b70082b29acbb746d1a0d4f20290ca7f988f2c07a29a2082b2b3b88bac79b1e, sumF: 1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1, sumP: 6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd }
           - { os: macos-15, arch: arm64, electron: arm64, ff: arm64/1795207104_9.1, sumE: 4b70082b29acbb746d1a0d4f20290ca7f988f2c07a29a2082b2b3b88bac79b1e, sumF: 1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1, sumP: 6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd }
-          - { os: macos-15-intel, arch: x86_64, electron: x64, ff: amd64/1795212433_9.1, sumE: 5f24b6b10fdc4c40ca1ff4927cc4f7f29a3743f63230a4970d10c282f5b8ab2f, sumF: 35b3d82cccc2c1d644d49d15f5e57eb913a08ef68f798042c90eecec62c51f1e, sumP: 41ca7b7cba7992e33f1da3f1bf54db8ec103a4d387b1bfac3162062e8b1074ad }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -82,7 +81,7 @@ jobs:
           path: LiveStudio-*-mac-test.zip
           if-no-files-found: ignore
       - name: Publish the release
-        if: env.PUBLISH == 'yes' && matrix.os == 'macos-15'
+        if: env.PUBLISH == 'yes'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "v$V-mac-test" "LiveStudio-$V-mac-test.zip" --prerelease --target "$GITHUB_SHA" --title "Live Studio $V for Mac, test version" --notes-file NOTES-mac.md
+        run: gh release view "v$V-mac-test" >/dev/null 2>&1 || gh release create "v$V-mac-test" "LiveStudio-$V-mac-test.zip" --prerelease --target "$GITHUB_SHA" --title "Live Studio $V for Mac, test version" --notes-file NOTES-mac.md
