@@ -1,5 +1,5 @@
 name: Build Mac test version
-# Runs on a real Apple Silicon Mac: puts the app together from this code plus the official Electron
+# Runs on real Macs, Apple chip and Intel: puts the app together from this code plus the official Electron
 # and FFmpeg downloads, uses it, and publishes it only when PUBLISH is yes and every required check passes.
 on:
   workflow_dispatch:
@@ -16,7 +16,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-15]
+        include:
+          - { os: macos-26, arch: arm64, electron: arm64, ff: arm64/1795207104_9.1, sumE: 4b70082b29acbb746d1a0d4f20290ca7f988f2c07a29a2082b2b3b88bac79b1e, sumF: 1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1, sumP: 6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd }
+          - { os: macos-15, arch: arm64, electron: arm64, ff: arm64/1795207104_9.1, sumE: 4b70082b29acbb746d1a0d4f20290ca7f988f2c07a29a2082b2b3b88bac79b1e, sumF: 1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1, sumP: 6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd }
+          - { os: macos-15-intel, arch: x86_64, electron: x64, ff: amd64/1795212433_9.1, sumE: 5f24b6b10fdc4c40ca1ff4927cc4f7f29a3743f63230a4970d10c282f5b8ab2f, sumF: 35b3d82cccc2c1d644d49d15f5e57eb913a08ef68f798042c90eecec62c51f1e, sumP: 41ca7b7cba7992e33f1da3f1bf54db8ec103a4d387b1bfac3162062e8b1074ad }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -26,21 +29,21 @@ jobs:
           set -euo pipefail
           test "$(jq -r .version app/package.json)" = "$V"
           sw_vers; sysctl -n machdep.cpu.brand_string; mkdir -p dl out work
-          FF=https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1
-          curl -fsSL --retry 3 -o dl/electron.zip https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-darwin-arm64.zip
+          FF=https://ffmpeg.martin-riedl.de/download/macos/${{ matrix.ff }}
+          curl -fsSL --retry 3 -o dl/electron.zip https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-darwin-${{ matrix.electron }}.zip
           curl -fsSL --retry 3 -o dl/ffmpeg.zip $FF/ffmpeg.zip
           curl -fsSL --retry 3 -o dl/ffprobe.zip $FF/ffprobe.zip
           shasum -a 256 -c <<'END'
-          4b70082b29acbb746d1a0d4f20290ca7f988f2c07a29a2082b2b3b88bac79b1e  dl/electron.zip
-          1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1  dl/ffmpeg.zip
-          6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd  dl/ffprobe.zip
+          ${{ matrix.sumE }}  dl/electron.zip
+          ${{ matrix.sumF }}  dl/ffmpeg.zip
+          ${{ matrix.sumP }}  dl/ffprobe.zip
           END
           ditto -xk dl/electron.zip dl/electron
           APP="out/Live Studio.app"; mv dl/electron/Electron.app "$APP"
           R="$APP/Contents/Resources"; rm -f "$R/default_app.asar"; cp -R app "$R/app"; rm -f "$R/app/bin/"*.exe
           unzip -q -j dl/ffmpeg.zip -d "$R/app/bin"; unzip -q -j dl/ffprobe.zip -d "$R/app/bin"
-          swiftc -O -target arm64-apple-macos13.0 app/native/helper.swift -o "$R/app/bin/helper"
-          clang -O3 -Wall -Wextra -arch arm64 -mmacosx-version-min=13.0 app/native/ndi.c -o "$R/app/bin/ndi"
+          swiftc -O -target ${{ matrix.arch }}-apple-macos13.0 app/native/helper.swift -o "$R/app/bin/helper"
+          clang -O3 -Wall -Wextra -arch ${{ matrix.arch }} -mmacosx-version-min=13.0 app/native/ndi.c -o "$R/app/bin/ndi"
           chmod +x "$R/app/bin/"{ffmpeg,ffprobe,helper,ndi}
           mv "$APP/Contents/MacOS/Electron" "$APP/Contents/MacOS/LiveStudio"
           P="$APP/Contents/Info.plist"; set_() { plutil -replace "$1" -string "$2" "$P"; }
@@ -57,7 +60,7 @@ jobs:
       - name: Use the app and check the results
         run: |
           set -euo pipefail
-          mkdir -p dl/ndi; clang -dynamiclib -arch arm64 test/fakendi.c -o dl/ndi/libndi.dylib
+          mkdir -p dl/ndi; clang -dynamiclib -arch ${{ matrix.arch }} test/fakendi.c -o dl/ndi/libndi.dylib
           # A NASA portrait (public domain), used only to check that faces are found.
           curl -fsSL --retry 3 -o dl/face.png https://raw.githubusercontent.com/scikit-image/scikit-image/v0.24.0/skimage/data/astronaut.png
           APP="$PWD/out/Live Studio.app"
