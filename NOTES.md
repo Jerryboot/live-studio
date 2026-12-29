@@ -1,15 +1,16 @@
-Download **LiveStudio-1.1.4-test.zip** below, extract it, then open LiveStudio.exe.
+Download **LiveStudio-1.1.5-test.zip** below, extract it, then open LiveStudio.exe.
 
-**New in 1.1.4**
-- **Live Studio Camera:** your output can be the camera in Google Meet, Zoom, Facebook and other apps. Open **Outputs**, press **Turn on**, then choose "Live Studio Camera" in the call.
-- The first time, close every window of your browser or Zoom and open it again, or the camera is not in the list.
-- It can show the main show, another mix or one input. It sends the picture only: choose your microphone in the call as usual.
-- The camera is 1920 x 1080. Google Meet only sends 1080p on some paid plans: Settings > Video > Send resolution.
-- No administrator password is needed. "Remove the camera from this PC" under Outputs takes it off again. Windows only for now.
+**New in 1.1.5**
+- **Audio mixer:** a new button under **Sound**. Choose a ready-made sound (clear voice, preacher, noisy room, singing, podcast and more), then press **Set level for me** while someone speaks.
+- It also has a noise gate, rumble cut, softer S sounds, equaliser, compressor, delay, a loudness meter for streaming, and music that drops while someone talks.
+- **Only me** lets you listen to one input alone. Viewers notice nothing. Tick "Hear it on this PC" to use it.
+- **NDI:** every source shows a moving picture before you choose it.
+- **Microphones and audio devices** are now chosen from a dropdown, with a level bar to check it is the right one.
 
 **Please test**
-- The camera was tested in Chrome and Edge, but not yet in a real call or in the Zoom app.
-- Opening files with Microsoft PowerPoint itself has not been tried yet, only with LibreOffice. A real clicker has not been tried either.
+- The audio mixer was tested with simulated microphones. Tell us how it sounds with yours.
+- The Live Studio Camera was tested in Chrome and Edge, but not yet in a real call or in the Zoom app.
+- Opening files with Microsoft PowerPoint itself has not been tried yet, only with LibreOffice.
 - AMD and Intel graphics have not been tried yet. If you have one, make a short recording and a private stream first.
 
 **Updating:** to keep your inputs and settings, close Live Studio and copy the `data` folder from the old version into the new one. Never share that folder: it holds your stream keys.
