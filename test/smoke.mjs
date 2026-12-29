@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { makePdf } from './pdf.mjs';
+process.env.LIVESTUDIO_CAMERA = 'Test' + process.pid; // keeps clear of a Live Studio that is in use on this computer
 
 const [exe, bin, work] = process.argv.slice(2), MAC = process.platform === 'darwin', X = MAC ? '' : '.exe';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -142,6 +143,16 @@ try {
     // Every page has a white patch in its stored top left corner, so the turning can be checked.
     const r = await js(`const {goSlide}=await import('./inputs.js'),i=await app.add('slides',{file:${JSON.stringify(f)}},'Talk'),o={status:i.status,pages:i.pages,at:[]};for(let n=1;n<=(i.pages||0);n++){await goSlide(i,n);const c=new OffscreenCanvas(40,40).getContext('2d');c.drawImage(i.el,0,0,40,40);o.at.push([i.el.width,i.el.height,[[2,2],[37,2],[37,37],[2,37]].map(([x,y])=>c.getImageData(x,y,1,1).data[1]>200?1:0).join('')])}i.look.zoom=200;const t=performance.now();while(i.el&&i.el.width<2000&&performance.now()-t<15000)await W(100);o.zoomed=[i.el?.width,i.el?.height];await app.remove(i);const k=await app.add('slides',{file:${JSON.stringify(locked)}},'Locked');o.locked=k.status;await app.remove(k);return o`);
     must(!r.status && JSON.stringify(r.at) === JSON.stringify([[3840, 2160, '1000'], [1215, 2160, '0100'], [3840, 2160, '0010'], [1215, 2160, '0001'], [1526, 2160, '1000']]) && r.zoomed[0] > 3000 && /password/.test(r.locked), 'slides are not right', r); return r;
+  });
+  if (process.platform === 'win32') await check('Live Studio Camera', async () => {
+    // Read the way other programs read it. One plain red input, so the colour can be checked too.
+    const on = await js(`const i=await app.add('color',{c1:'#ff0000',c2:'#ff0000'},'Red');app.vcam.setSource(i.id);await app.vcam.show();await W(1500);const n=app.vcam.sent;await W(2000);window.redOne=i;return {on:app.vcam.on,perSec:(app.vcam.sent-n)/2}`);
+    const out = path.join(work, 'cam.rgb');
+    await tool('ffmpeg', ['-y', '-v', 'error', '-f', 'dshow', '-video_size', '640x360', '-i', 'video=Live Studio Camera', '-frames:v', '30', '-pix_fmt', 'rgb24', '-f', 'rawvideo', out], 20000);
+    const b = fs.readFileSync(out), at = b.length - 640 * 180 * 3 - 960, px = [...b.subarray(at, at + 3)];
+    await js(`await app.vcam.forget();app.vcam.setSource('main');await app.remove(redOne)`);
+    const r = { ...on, frames: b.length / (640 * 360 * 3), px };
+    must(r.on && r.perSec > 15 && r.frames === 30 && px[0] > 200 && px[1] < 45 && px[2] < 45, 'the camera is not right', r); return r;
   });
   await check('camera window', async () => {
     const r = await js(`const B=(t)=>[...document.querySelectorAll('button')].find(b=>b.textContent.startsWith(t));B('Add input').click();await W(200);B('Camera').click();await W(2500);const s=document.getElementById('cam-pick'),o={list:[...s.options].map(x=>x.text),off:s.disabled};document.getElementById('dlg').close();return o`);
