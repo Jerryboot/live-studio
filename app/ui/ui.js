@@ -215,11 +215,18 @@ function removeMix(m) {
   eng.mixes = eng.mixes.filter((x) => x !== m);
   if (eng.cur === m) useMix(eng.main); else all();
   save();
-  if (back.length) toast(`${back.map((d) => d.name).join(' and ')} will now send the main show.`);
+  const kept = { id: m.id, name: m.name, rec: m.rec, pgm: m.pgm, pvw: m.pvw, overlays: m.overlays.map((o) => o.id) };
+  toast(`${m.name} closed.${back.length ? ` ${back.map((d) => d.name).join(' and ')} will now send the main show.` : ''}`, 'Undo', () => {
+    if (eng.mixes.length >= MAX_MIXES || eng.mixes.some((x) => x.id === kept.id)) return toast('Another mix has taken its place.');
+    const x = addMix(kept); back.forEach((d) => { if (dests.includes(d) && !d.mix && !active(d.id)) d.mix = x.id; }); useMix(x); save();
+  });
 }
 function mixBar() {
   const to = goesTo(eng.cur);
-  $('mixes').replaceChildren(...eng.mixes.map((m) => h('button', { 'aria-pressed': String(m === eng.cur), title: goesTo(m) ? 'Goes to ' + goesTo(m) : 'Not sent anywhere yet', onclick: () => useMix(m) }, m.name)),
+  $('mixes').replaceChildren(...eng.mixes.map((m) => {
+    const b = h('button', { 'aria-pressed': String(m === eng.cur), title: goesTo(m) ? 'Goes to ' + goesTo(m) : 'Not sent anywhere yet', onclick: () => useMix(m) }, m.name);
+    return m === eng.main ? b : h('span', { class: 'mixTab' }, b, h('button', { class: 'mixX', 'aria-pressed': String(m === eng.cur), title: `Close ${m.name}`, 'aria-label': `Close ${m.name}`, onclick: () => removeMix(m) }, '\u00d7'));
+  }),
     ...(eng.mixes.length < MAX_MIXES ? [h('button', { class: 'quiet', title: 'Another live picture, switched separately, for a screen, a stream or a recording', onclick: () => { addMix(); tab = 'out'; panel(); } }, '+ Add mix')] : []),
     ...(eng.mixes.length > 1 || to ? [h('span', { class: 'to' }, to ? `${eng.cur.name} goes to: ${to}` : `${eng.cur.name} is not sent anywhere yet. Choose where in Outputs.`)] : []));
 }
