@@ -4,6 +4,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { makePdf } from './pdf.mjs';
 
 const [exe, bin, work] = process.argv.slice(2), MAC = process.platform === 'darwin', X = MAC ? '' : '.exe';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -133,6 +134,13 @@ try {
   await check('clock background', async () => {
     const r = await js(`const {setBack,drawInput}=await import('./inputs.js'),i=await app.add('timer',{file:${JSON.stringify(tone)},bg:false,dark:0},'Clock'),px=()=>{const c=new OffscreenCanvas(192,108).getContext('2d');drawInput(c,i,192,108,x=>E.get(x),performance.now());return [...c.getImageData(100,100,1,1).data]};await W(1500);const v=i.back?.el,o={size:[v?.videoWidth,v?.videoHeight],playing:!!v&&!v.paused&&v.currentTime>0,status:i.status,see:px()};i.p.dark=100;o.full=px();await setBack(i,'');o.gone=!i.back;await app.remove(i);return o`);
     must(r.size[0] === 1920 && r.playing && !r.status && r.gone && r.see[3] === 255 && r.see.join() !== r.full.join() && r.full.join() === '0,0,0,255', 'background is not showing', r); return r;
+  });
+  await check('PDF slides', async () => {
+    const f = path.join(media, 'talk é.pdf'), locked = path.join(media, 'locked.pdf'), pg = (rot, w = 960, h = 540) => ({ w, h, rot, rgb: [1, 0, 0], text: 'Page' });
+    fs.writeFileSync(f, makePdf([pg(0), pg(90), pg(180), pg(270), pg(0, 595, 842)])); fs.writeFileSync(locked, makePdf([pg(0)], 'secret'));
+    // Every page has a white patch in its stored top left corner, so the turning can be checked.
+    const r = await js(`const {goSlide}=await import('./inputs.js'),i=await app.add('slides',{file:${JSON.stringify(f)}},'Talk'),o={status:i.status,pages:i.pages,at:[]};for(let n=1;n<=(i.pages||0);n++){await goSlide(i,n);const c=new OffscreenCanvas(40,40).getContext('2d');c.drawImage(i.el,0,0,40,40);o.at.push([i.el.width,i.el.height,[[2,2],[37,2],[37,37],[2,37]].map(([x,y])=>c.getImageData(x,y,1,1).data[1]>200?1:0).join('')])}i.look.zoom=200;const t=performance.now();while(i.el&&i.el.width<2000&&performance.now()-t<15000)await W(100);o.zoomed=[i.el?.width,i.el?.height];await app.remove(i);const k=await app.add('slides',{file:${JSON.stringify(locked)}},'Locked');o.locked=k.status;await app.remove(k);return o`);
+    must(!r.status && JSON.stringify(r.at) === JSON.stringify([[3840, 2160, '1000'], [1215, 2160, '0100'], [3840, 2160, '0010'], [1215, 2160, '0001'], [1526, 2160, '1000']]) && r.zoomed[0] > 3000 && /password/.test(r.locked), 'slides are not right', r); return r;
   });
   await check('camera window', async () => {
     const r = await js(`const B=(t)=>[...document.querySelectorAll('button')].find(b=>b.textContent.startsWith(t));B('Add input').click();await W(200);B('Camera').click();await W(2500);const s=document.getElementById('cam-pick'),o={list:[...s.options].map(x=>x.text),off:s.disabled};document.getElementById('dlg').close();return o`);
