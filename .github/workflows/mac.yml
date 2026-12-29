@@ -1,6 +1,6 @@
 name: Build Mac test version
 # Runs on real Apple Silicon Macs: puts the app together from this code plus the official Electron
-# and FFmpeg downloads, uses it, and publishes it only when PUBLISH is yes and every required check passes.
+# and FFmpeg downloads, uses it once it runs steadily, and publishes it only when PUBLISH is yes and every required check passes.
 on:
   workflow_dispatch:
   push:
