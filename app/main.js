@@ -326,6 +326,29 @@ function extendDesktop() {
   });
 }
 
+// ---------- Live Studio Camera ----------
+let cam = null;
+const camTool = (args) => new Promise((ok, no) => {
+  const p = spawn(bin('cam'), args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] }); let err = '';
+  p.stderr.on('data', (d) => { err += d; }); p.on('error', no);
+  p.on('close', (c) => (c ? no(new Error('Windows did not accept the camera. ' + err.trim().slice(0, 200))) : ok()));
+});
+function camStop() { const p = cam; cam = null; if (p) p.stdin.end(); }
+async function camStart() {
+  if (MAC) throw new Error('The camera is only available on Windows for now.');
+  await camTool(['add', bin('livecam').replace(/exe$/, 'dll')]);
+  if (cam) return;
+  const p = (cam = spawn(bin('cam'), ['send'], { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] }));
+  p.stdin.on('error', () => {});
+  const gone = () => { if (cam === p) { cam = null; send('cam-stopped'); } };
+  p.on('error', gone); p.on('close', gone);
+}
+function camFrame(w, h, d) {
+  if (!cam || cam.stdin.writableLength > 7e6) return; // a late picture is no use to anybody
+  const head = Buffer.alloc(8); head.writeInt32LE(w, 0); head.writeInt32LE(h, 4);
+  cam.stdin.write(head); cam.stdin.write(Buffer.from(d.buffer, d.byteOffset, d.byteLength));
+}
+
 // ---------- helpers ----------
 const NET_OK = /^(rtsps?|rtmps?|srt|https?|udp):\/\//i;
 function loadKeys() {
@@ -413,6 +436,8 @@ const api = {
   faces, displays, closeScreen, extendDesktop,
   screenReady(id) { outReady.add(String(id)); },
   ndiSources, openNdi,
+  camStart, camStop,
+  async camRemove() { camStop(); await camTool(['remove']); },
   closeInput(id) {
     const r = ndis.get(id);
     if (r) { ndis.delete(id); r.kill(); }
@@ -516,6 +541,7 @@ function wire() {
       s.write(track, ts, key, data);
     }
   });
+  ipcMain.on('cam-frame', (e, w, h, d) => { if (own(e)) camFrame(w, h, d); });
   ipcMain.on('remote-state', (e, s) => { if (own(e)) remoteState = s; });
 }
 
@@ -570,6 +596,6 @@ else {
   app.on('before-quit', (e) => {
     // Cmd+Q comes here first, so it goes through the same questions and tidy finish as closing the window.
     if (MAC && !quitting && win && !win.isDestroyed()) { e.preventDefault(); win.close(); return; }
-    quitting = true; stopRemote(); if (ndiFinder) ndiFinder.kill(); if (facer) facer.p.kill(); for (const id of [...nets.keys(), ...webs.keys(), ...ndis.keys()]) api.closeInput(id);
+    quitting = true; stopRemote(); camStop(); if (ndiFinder) ndiFinder.kill(); if (facer) facer.p.kill(); for (const id of [...nets.keys(), ...webs.keys(), ...ndis.keys()]) api.closeInput(id);
   });
 }
