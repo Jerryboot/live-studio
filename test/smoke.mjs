@@ -127,6 +127,10 @@ try {
     const r = await js(`const i=await app.add('media',{file:${JSON.stringify(tone)},loop:true},'Voice');i.audio.mute=false;await i.mediaEl.play();E.mix();await W(1000);const a=E.level(i.node.an);document.querySelector('#mixbtn').click();app.mixer.open(i.id);await W(200);const s=document.querySelector('.mxTop select');s.value='radio';s.onchange();await W(3000);const o={before:Math.round(a),after:Math.round(E.level(i.node.an)),squeezed:+i.node.fx.red[1].toFixed(1),loud:Math.round(E.loud),gain:i.node.fx.red.length};app.mixer.close();await app.remove(i);return o`);
     must(r.squeezed > 0.5 && r.after > -30 && r.after < -8 && r.loud > -40, 'the mixer is not right', r); return r;
   });
+  if (process.env.SMOKE_NDI) await check('NDI pictures', async () => {
+    const r = await js(`const A=s=>[...document.querySelectorAll(s)];document.querySelector('#add').click();await W(200);A('#dlg .pick button').find(b=>b.innerText.includes('NDI')).click();for(let k=0;k<50&&!(A('.ndiPic em')[0]?.textContent==='');k++)await W(300);const c=document.querySelector('.ndiPic canvas'),o={names:A('.ndiArea .pick b').map(b=>b.innerText),note:A('.ndiPic em')[0]?.textContent,px:c?[...c.getContext('2d').getImageData(240,135,1,1).data].slice(0,3):null};document.querySelector('#dlg').close();await W(1200);return o`);
+    must(r.names.length && r.note === '', 'no picture of the source', r); return r;
+  });
   if (process.env.SMOKE_NDI) await check('NDI input', async () => {
     const r = await js(`let l=[];for(let k=0;k<20&&!l.length;k++){l=await studio.call('ndiSources');await W(300)}const i=await app.add('ndi',{source:l[0],low:false},'NDI');await W(3000);const c=new OffscreenCanvas(2,2).getContext('2d');if(i.el)c.drawImage(i.el,0,0,2,2);const o={list:l,size:[i.el?.displayWidth,i.el?.displayHeight],px:[...c.getImageData(0,0,1,1).data].slice(0,3),lvl:Math.round(i.node?.lvl??-99),status:i.status,gaps:i.gaps};await app.remove(i);return o`);
     must(r.size[0] === 1280 && r.px[0] > 200 && r.px[1] < 60 && r.lvl > -30, 'NDI is not right', r); return r;
