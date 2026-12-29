@@ -1,6 +1,9 @@
 For Macs with an Apple chip (M1 or newer) and macOS 13 or later.
 
-**New in 1.1.5**
+**New in 1.1.6**
+- **Close a mix:** every mix you add has an "x" beside its name. If you close one by mistake, press **Undo**. A mix that is streaming, recording or on a screen has to be stopped first.
+
+**From 1.1.5**
 - **Audio mixer:** a new button under **Sound**. Choose a ready-made sound (clear voice, preacher, noisy room, singing, podcast and more), then press **Set level for me** while someone speaks.
 - It also has a noise gate, rumble cut, softer S sounds, equaliser, compressor, delay, a loudness meter for streaming, and music that drops while someone talks.
 - **Only me** lets you listen to one input alone. Viewers notice nothing. Tick "Hear it on this Mac" to use it.
@@ -10,7 +13,7 @@ For Macs with an Apple chip (M1 or newer) and macOS 13 or later.
 **From 1.1.3**
 - PDF or PowerPoint slides as an input. PowerPoint files need the free LibreOffice (libreoffice.org), or save them as a PDF first.
 **Install**
-1. Download **LiveStudio-1.1.5-mac-test.zip** below and double-click it.
+1. Download **LiveStudio-1.1.6-mac-test.zip** below and double-click it.
 2. Drag **Live Studio** into **Applications**, then open it.
 3. macOS blocks it the first time, because this test version is not registered with Apple. If you got the file from this page, open **System Settings > Privacy & Security**, scroll down and click **Open Anyway**.
 4. Allow the camera, microphone, local network and screen recording when asked. After allowing screen recording, reopen Live Studio.

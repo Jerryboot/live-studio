@@ -1,6 +1,9 @@
-Download **LiveStudio-1.1.5-test.zip** below, extract it, then open LiveStudio.exe.
+Download **LiveStudio-1.1.6-test.zip** below, extract it, then open LiveStudio.exe.
 
-**New in 1.1.5**
+**New in 1.1.6**
+- **Close a mix:** every mix you add has an "x" beside its name. If you close one by mistake, press **Undo**. A mix that is streaming, recording, on a screen or on the camera has to be stopped first.
+
+**From 1.1.5**
 - **Audio mixer:** a new button under **Sound**. Choose a ready-made sound (clear voice, preacher, noisy room, singing, podcast and more), then press **Set level for me** while someone speaks.
 - It also has a noise gate, rumble cut, softer S sounds, equaliser, compressor, delay, a loudness meter for streaming, and music that drops while someone talks.
 - **Only me** lets you listen to one input alone. Viewers notice nothing. Tick "Hear it on this PC" to use it.
