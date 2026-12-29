@@ -2,9 +2,11 @@
 //   helper faces    finds faces with Apple's Vision. Pictures never leave this Mac.
 //                   Reads: int32 id, int32 width, int32 height, then width*height grey bytes.
 //                   Writes one line per picture: the id, then x,y,w,h for each face.
+//   helper slides   info <file> writes the number of PDF pages; page <file> <n> <w> <h> writes one as a PNG that fits inside w x h.
 //   helper extend   makes other screens extend the desktop instead of copying it.
 import CoreGraphics
 import Foundation
+import ImageIO
 import Vision
 
 func say(_ s: String) { FileHandle.standardOutput.write((s + "\n").data(using: .utf8)!) }
@@ -57,7 +59,37 @@ func extend() -> Int32 {
     return CGCompleteDisplayConfiguration(c, .forSession) == .success ? 0 : 1
 }
 
+func slides(_ a: [String]) -> Int32 {
+    func bad(_ s: String) -> Int32 { FileHandle.standardError.write(s.data(using: .utf8)!); return 1 }
+    guard a.count > 1, let doc = CGPDFDocument(URL(fileURLWithPath: a[1]) as CFURL) else { return bad("error") }
+    if !doc.isUnlocked && !doc.unlockWithPassword("") { return bad("locked") }
+    if a[0] == "info" { say(String(doc.numberOfPages)); return 0 }
+    guard a.count > 4, let n = Int(a[2]), let mw = Double(a[3]), let mh = Double(a[4]), let page = doc.page(at: n) else { return bad("error") }
+    let box = page.getBoxRect(.cropBox), turn = ((Int(page.rotationAngle) % 360) + 360) % 360
+    let size = turn % 180 == 0 ? box.size : CGSize(width: box.height, height: box.width)
+    guard size.width > 0, size.height > 0 else { return bad("error") }
+    let k = min(mw / size.width, mh / size.height), w = max(1, Int((size.width * k).rounded())), h = max(1, Int((size.height * k).rounded()))
+    guard let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return bad("error") }
+    c.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1)); c.fill(CGRect(x: 0, y: 0, width: w, height: h))
+    c.interpolationQuality = .high
+    c.scaleBy(x: k, y: k)
+    switch turn {
+    case 90: c.translateBy(x: 0, y: box.width); c.rotate(by: -.pi / 2)
+    case 180: c.translateBy(x: box.width, y: box.height); c.rotate(by: .pi)
+    case 270: c.translateBy(x: box.height, y: 0); c.rotate(by: .pi / 2)
+    default: break
+    }
+    c.translateBy(x: -box.minX, y: -box.minY); c.clip(to: box); c.drawPDFPage(page)
+    let out = NSMutableData()
+    guard let img = c.makeImage(), let to = CGImageDestinationCreateWithData(out, "public.png" as CFString, 1, nil) else { return bad("error") }
+    CGImageDestinationAddImage(to, img, nil)
+    guard CGImageDestinationFinalize(to) else { return bad("error") }
+    FileHandle.standardOutput.write(out as Data)
+    return 0
+}
+
 switch CommandLine.arguments.dropFirst().first {
+case "slides": exit(slides(Array(CommandLine.arguments.dropFirst(2))))
 case "faces": exit(faces())
 case "extend": exit(extend())
 default: exit(64)
