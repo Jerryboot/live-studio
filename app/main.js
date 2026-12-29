@@ -6,6 +6,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
+const { pathToFileURL } = require('url');
 const { Sink } = require('./sink');
 const mkv = require('./mkv');
 
@@ -23,6 +24,7 @@ const token = crypto.randomBytes(16).toString('hex');
 let win, port, quitting = false;
 let hasHw = true; // the graphics chip can encode H.264 for FFmpeg
 const media = new Map(); // id -> file path
+const slides = new Map(); // id -> PDF path
 const nets = new Map(); // id -> {url, listen}
 const webs = new Map(); // id -> BrowserWindow
 const sinks = new Map();
@@ -83,10 +85,70 @@ function startServer() {
     const [kind, name] = parts;
     if (kind === 'app' && /^[\w.-]+$/.test(name || '')) return sendFile(req, res, path.join(__dirname, 'ui', name));
     if (kind === 'media' && media.has(name)) return sendFile(req, res, media.get(name));
+    if (kind === 'slides' && slides.has(name) && /^\d+$/.test(parts[2] || '')) return serveSlide(res, slides.get(name), +parts[2], new URL(req.url, 'http://x').searchParams);
     if (kind === 'net' && nets.has(name)) return serveNet(res, nets.get(name));
     res.writeHead(404); res.end();
   });
   return new Promise((r) => srv.listen(0, '127.0.0.1', () => { port = srv.address().port; r(); }));
+}
+
+// ---------- slides ----------
+// PDF pages are drawn by the PDF reader built into Windows or macOS.
+const pdfTool = (args) => spawn(MAC ? bin('helper') : bin('slides'), [...(MAC ? ['slides'] : []), ...args.map(String)], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+function serveSlide(res, file, n, q) {
+  const zoom = Math.min(8, Math.max(1, +q.get('zoom') || 1)); // a page that is shown enlarged is drawn larger, so it stays sharp
+  const p = pdfTool(['page', file, n, ...(q.has('small') ? [320, 180] : [Math.round(3840 * zoom), Math.round(2160 * zoom)])]), out = [];
+  let err = '';
+  p.stdout.on('data', (d) => out.push(d)); p.stderr.on('data', (d) => { err += d; });
+  p.on('error', () => { res.writeHead(500); res.end(); });
+  p.on('close', (c) => { if (res.headersSent) return; res.writeHead(c ? 500 : 200, { 'Content-Type': c ? 'text/plain' : 'image/png', 'Cache-Control': 'no-store' }); res.end(c ? err : Buffer.concat(out)); });
+  res.on('close', () => p.kill());
+}
+const pdfPages = (file) => new Promise((ok, no) => {
+  const p = pdfTool(['info', file]); let out = '', err = '';
+  p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { err += d; });
+  p.on('error', no);
+  p.on('close', (c) => (!c && +out > 0 ? ok(+out) : no(new Error(/^locked/.test(err) ? 'This PDF is locked with a password. Save a copy without the password and add that.' : 'This PDF could not be opened. It may be damaged.'))));
+});
+const run = (cmd, args, env) => new Promise((ok) => {
+  const p = spawn(cmd, args, { windowsHide: true, stdio: 'ignore', env: { ...process.env, ...env } }), t = setTimeout(() => p.kill(), 180000);
+  p.on('error', () => { clearTimeout(t); ok(-1); }); p.on('close', (c) => { clearTimeout(t); ok(c); });
+});
+/** Turns a presentation into a PDF with PowerPoint, or else LibreOffice. The result is kept, so it only happens once per version of the file. */
+const making = new Map();
+function toPdf(file) {
+  const s = fs.statSync(file), dir = path.join(DATA, 'slides'), to = path.join(dir, crypto.createHash('sha1').update([file, s.size, s.mtimeMs].join('|')).digest('hex') + '.pdf');
+  if (fs.existsSync(to)) { fs.utimesSync(to, new Date(), new Date()); return to; }
+  if (!making.has(to)) making.set(to, convert(file, dir, to).finally(() => making.delete(to)));
+  return making.get(to);
+}
+async function convert(file, dir, to) {
+  const tmp = path.join(dir, crypto.randomBytes(6).toString('hex')); fs.mkdirSync(tmp, { recursive: true });
+  try {
+    const made = path.join(tmp, 'out.pdf');
+    let found = false;
+    if (!MAC) {
+      // Macros stay off, and a PowerPoint that was already open is left open.
+      const c = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$ErrorActionPreference='Stop'; try { $a = New-Object -ComObject PowerPoint.Application } catch { exit 44 }
+        $n = $a.Presentations.Count; $was = $a.AutomationSecurity; $a.AutomationSecurity = 3
+        try { $p = $a.Presentations.Open($env:LS_IN, -1, 0, 0); $p.SaveAs($env:LS_OUT, 32); $p.Close() } finally { $a.AutomationSecurity = $was; if ($n -eq 0) { $a.Quit() } }`], { LS_IN: file, LS_OUT: made });
+      found = c !== 44 && c !== -1;
+    }
+    const office = [process.env.LIVESTUDIO_OFFICE, ...(MAC ? ['/Applications/LibreOffice.app/Contents/MacOS/soffice', path.join(os.homedir(), 'Applications/LibreOffice.app/Contents/MacOS/soffice')]
+      : [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(Boolean).map((d) => path.join(d, 'LibreOffice', 'program', 'soffice.exe')))].find((f) => f && fs.existsSync(f));
+    if (!fs.existsSync(made) && office) {
+      found = true;
+      await run(office, ['-env:UserInstallation=' + pathToFileURL(path.join(DATA, 'office')).href, '--headless', '--norestore', '--convert-to', 'pdf', '--outdir', tmp, file]);
+      const f = path.join(tmp, path.basename(file, path.extname(file)) + '.pdf'); if (fs.existsSync(f)) fs.renameSync(f, made);
+    }
+    if (!found) throw new Error(`PowerPoint files need ${MAC ? '' : 'Microsoft PowerPoint or '}the free LibreOffice on this computer. Or save the slides as a PDF and add that instead.`);
+    if (!fs.existsSync(made)) throw new Error('This presentation could not be converted. Save it as a PDF and add that instead.');
+    fs.renameSync(made, to);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  // Keep the 20 used last.
+  fs.readdirSync(dir).filter((f) => /^[0-9a-f]{40}\.pdf$/.test(f)).map((f) => path.join(dir, f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs).slice(20)
+    .filter((f) => ![...slides.values()].includes(f)).forEach((f) => fs.rmSync(f, { force: true }));
+  return to;
 }
 
 // ---------- faces ----------
@@ -175,7 +237,7 @@ let remote = null, remoteState = {};
 function lanIPs() {
   return Object.values(os.networkInterfaces()).flat().filter((a) => a.family === 'IPv4' && !a.internal).map((a) => a.address);
 }
-const REMOTE_CMDS = new Set(['preview', 'take', 'cut', 'auto', 'ftb', 'overlay', 'replay', 'record', 'clip']);
+const REMOTE_CMDS = new Set(['preview', 'take', 'cut', 'auto', 'ftb', 'overlay', 'replay', 'record', 'clip', 'slide']);
 function startRemote() {
   if (remote) return Promise.resolve(remote.info);
   const code = crypto.randomBytes(6).toString('hex');
@@ -303,6 +365,16 @@ const api = {
     media.set(id, file);
     return { url: `/${token}/media/${id}`, type: (MIME[path.extname(file).toLowerCase()] || 'video/').split('/')[0], name: path.basename(file) };
   },
+  async pickSlides() {
+    const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], filters: [{ name: 'PDF and PowerPoint', extensions: ['pdf', 'pptx', 'ppt', 'ppsx', 'pps', 'pptm', 'odp'] }] });
+    return r.canceled ? [] : r.filePaths;
+  },
+  async openSlides({ id, file }) {
+    if (!fs.existsSync(file)) throw new Error('File not found: ' + file);
+    const pdf = /\.pdf$/i.test(file) ? file : await toPdf(file), pages = await pdfPages(pdf);
+    slides.set(id, pdf);
+    return { url: `/${token}/slides/${id}/`, pages };
+  },
   async pickBack() {
     const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Video and pictures', extensions: Object.keys(MIME).filter((e) => /^(video|image)/.test(MIME[e])).map((e) => e.slice(1)) }] });
     return r.canceled ? '' : r.filePaths[0];
@@ -344,7 +416,7 @@ const api = {
   closeInput(id) {
     const r = ndis.get(id);
     if (r) { ndis.delete(id); r.kill(); }
-    media.delete(id);
+    media.delete(id); slides.delete(id);
     const n = nets.get(id);
     if (n) { if (n.proc) n.proc.kill(); nets.delete(id); }
     const w = webs.get(id);
