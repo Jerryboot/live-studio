@@ -243,18 +243,45 @@ function dialog(title, ...body) {
 const close = () => $('dlg').close();
 const buttons = (label, fn) => h('div', { class: 'end' }, h('button', { onclick: close }, 'Cancel'), h('button', { class: 'primary', onclick: fn }, label));
 
-const chooseDevice = guard(async (type) => {
-  const kind = type === 'camera' ? 'videoinput' : 'audioinput';
+const chooseMic = guard(async () => {
   // Asking once makes Windows reveal device names.
-  await navigator.mediaDevices.getUserMedia(type === 'camera' ? { video: true } : { audio: true }).then((s) => s.getTracks().forEach((t) => t.stop())).catch(() => {});
-  const list = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === kind && d.deviceId !== 'default' && d.deviceId !== 'communications');
-  let res = '2160', fps = 30;
-  dialog(type === 'camera' ? 'Choose a camera or capture card' : 'Choose a microphone or audio device',
-    list.length ? null : help(type === 'camera' ? 'No camera or capture card was found. Plug one in, check that no other app is using it, then try again. You can also use a phone as a camera through "Network stream".' : 'No microphone or audio device was found. Plug one in and try again.'),
-    type === 'camera' && list.length ? h('div', { class: 'row' }, pick({ 2160: '4K if available', 1080: '1080p', 720: '720p' }, res, (v) => (res = v)), pick({ 30: '30 fps', 60: '60 fps' }, fps, (v) => (fps = +v))) : null,
-    h('div', { class: 'pick' }, list.map((d) => h('button', { onclick: () => { close(); add(type, type === 'camera' ? { label: d.label, res, fps } : { label: d.label }, d.label.split(' (')[0]); } }, d.label || 'Unnamed device'))),
+  await navigator.mediaDevices.getUserMedia({ audio: true }).then((s) => s.getTracks().forEach((t) => t.stop())).catch(() => {});
+  const list = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput' && d.deviceId !== 'default' && d.deviceId !== 'communications');
+  dialog('Choose a microphone or audio device', list.length ? null : help('No microphone or audio device was found. Plug one in and try again.'),
+    h('div', { class: 'pick' }, list.map((d) => h('button', { onclick: () => { close(); add('mic', { label: d.label }, d.label.split(' (')[0]); } }, d.label || 'Unnamed device'))),
     h('div', { class: 'end' }, h('button', { onclick: close }, 'Cancel')));
 });
+/** A menu of every connected camera. It keeps itself up to date while it is open. */
+function chooseCamera() {
+  let res = '2160', fps = 30, list = [], asked = false, run = 0;
+  const md = navigator.mediaDevices, sel = h('select', { id: 'cam-pick', disabled: true }, h('option', {}, 'Looking for cameras...')), note = help('');
+  const go = h('button', { class: 'primary', disabled: true, onclick: () => { const c = list[sel.selectedIndex]; if (!c) return; close(); add('camera', { label: c.label, nth: c.nth, res, fps }, c.name); } }, 'Add camera');
+  const cameras = async () => (await md.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+  const look = async () => {
+    const me = ++run;
+    let dev = await cameras().catch(() => []);
+    // Names stay hidden until a camera has been allowed once.
+    if (!asked && dev.some((d) => !d.label)) { asked = true; await md.getUserMedia({ video: true }).then((s) => s.getTracks().forEach((t) => t.stop())).catch(() => {}); dev = await cameras().catch(() => []); }
+    if (me !== run || !sel.isConnected) return;
+    const was = list[sel.selectedIndex]?.id, seen = {}, total = {};
+    for (const d of dev) total[d.label] = (total[d.label] || 0) + 1;
+    list = dev.map((d) => {
+      const nth = (seen[d.label] = (seen[d.label] ?? -1) + 1), plain = d.label.replace(/ \([0-9a-f]{4}:[0-9a-f]{4}\)$/i, '') || 'Unnamed camera';
+      return { id: d.deviceId, label: d.label, nth, name: total[d.label] > 1 ? `${plain} (${nth + 1})` : plain };
+    });
+    sel.replaceChildren(...(list.length ? list.map((c) => h('option', {}, c.name)) : [h('option', {}, 'No camera found')]));
+    sel.selectedIndex = Math.max(0, list.findIndex((c) => c.id === was));
+    sel.disabled = go.disabled = !list.length;
+    note.textContent = list.length ? `${list.length} ${list.length === 1 ? 'camera' : 'cameras'} found. Plug in another and it appears in the list by itself.`
+      : 'Plug in a camera or capture card and it appears here by itself. You can also use a phone as a camera through "Network stream".';
+  };
+  const d = dialog('Add a camera or capture card', field('Camera', sel), note,
+    field('Resolution', pick({ 2160: '4K if available', 1080: '1080p', 720: '720p' }, res, (v) => (res = v))), field('Frame rate', pick({ 30: '30 fps', 60: '60 fps' }, fps, (v) => (fps = +v))),
+    h('div', { class: 'end' }, h('button', { onclick: close }, 'Cancel'), go));
+  const changed = () => { if (sel.isConnected && d.open) look(); else md.removeEventListener('devicechange', changed); };
+  md.addEventListener('devicechange', changed);
+  look();
+}
 const chooseScreen = guard(async () => {
   const s = await studio.call('sources');
   let sys = false;
@@ -381,7 +408,7 @@ function gallery(p, done) {
 const chooseTitle = () => gallery(upgradeTitle({ line1: 'Your name', line2: 'Role or topic', style: '', pos: 'left' }), (id) => add('title', applyStyle({ line1: 'Your name', line2: 'Role or topic' }, id), THIRDS[id].label));
 
 function addDialog() {
-  const go = { camera: () => chooseDevice('camera'), mic: () => chooseDevice('mic'), screen: chooseScreen, title: chooseTitle, ndi: addNdi, net: chooseNet, web: chooseWeb,
+  const go = { camera: chooseCamera, mic: chooseMic, screen: chooseScreen, title: chooseTitle, ndi: addNdi, net: chooseNet, web: chooseWeb,
     media: guard(async () => { const f = await studio.call('pickFiles'); close(); for (const file of f) await add('media', { file }, file.split(/[\\/]/).pop()); }) };
   dialog('Add input', h('div', { class: 'pick' }, Object.entries(TYPES).map(([t, d]) => h('button', { onclick: () => (go[t] ? go[t]() : (close(), add(t))) }, d.label))),
     h('div', { class: 'end' }, h('button', { onclick: close }, 'Cancel')));
