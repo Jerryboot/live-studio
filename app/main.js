@@ -303,6 +303,10 @@ const api = {
     media.set(id, file);
     return { url: `/${token}/media/${id}`, type: (MIME[path.extname(file).toLowerCase()] || 'video/').split('/')[0], name: path.basename(file) };
   },
+  async pickBack() {
+    const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Video and pictures', extensions: Object.keys(MIME).filter((e) => /^(video|image)/.test(MIME[e])).map((e) => e.slice(1)) }] });
+    return r.canceled ? '' : r.filePaths[0];
+  },
   async pickLut() {
     const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'LUT (.cube)', extensions: ['cube'] }] });
     return r.canceled ? '' : r.filePaths[0];
