@@ -128,7 +128,7 @@ export async function openInput(i, onChange, ac) {
   };
   if (i.type === 'camera' || i.type === 'mic') {
     const kind = i.type === 'camera' ? 'videoinput' : 'audioinput';
-    const dev = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === kind);
+    const dev = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === kind && !d.label.startsWith('Live Studio Camera'));
     const same = dev.filter((d) => d.label === i.p.label), hit = same[i.p.nth || 0] || same[0] || (i.p.label ? null : dev[0]); // nth tells two cameras of the same model apart
     if (!hit) throw new Error(i.p.label ? `"${i.p.label}" is not connected` : os(`No ${i.type === 'camera' ? 'camera or capture card' : 'microphone'} found on this PC`));
     const h = +i.p.res;

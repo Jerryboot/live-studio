@@ -2,6 +2,7 @@ import { Engine, CODECS, TRANSITIONS } from './engine.js';
 import { TYPES, LAYOUTS, makeInput, saveInput, openInput, closeInput, setBack, goSlide, drawInput, webFrame, isOverlayType, insideOf, switchLayer, layerXY, LAYER_POS, dims, os } from './inputs.js';
 import { Mix, MAX_MIXES } from './mix.js';
 import { Screens } from './screens.js';
+import { Vcam, VCAM } from './vcam.js';
 import { prepareLuts, GRADE, LUTS, LUT_GROUPS, addCube, hasLut, lutLabel, process } from './grade.js';
 
 import { THIRDS, CATEGORIES, ANIMATIONS, applyStyle, upgradeTitle, drawThird } from './lowerthirds.js';
@@ -114,7 +115,7 @@ let saveT;
 function save() {
   clearTimeout(saveT);
   saveT = setTimeout(() => studio.call('saveShow', { v: 1, set: eng.set, inputs: [...eng.inputs.values()].map(saveInput), pgm: eng.pgm, pvw: eng.pvw,
-    mixes: eng.mixes.slice(1).map((m) => ({ id: m.id, name: m.name, rec: m.rec, pgm: m.pgm, pvw: m.pvw, overlays: m.overlays.map((o) => o.id) })), screens: screens.save(),
+    mixes: eng.mixes.slice(1).map((m) => ({ id: m.id, name: m.name, rec: m.rec, pgm: m.pgm, pvw: m.pvw, overlays: m.overlays.map((o) => o.id) })), screens: screens.save(), vcam: vcam.save(),
     overlays: eng.overlays.map((o) => o.id), dests, listen, pair, director: { ...director }, plan: { on: plan.on, gb: plan.gb, hours: plan.hours } }).catch((e) => toast('Could not save: ' + clean(e))), 400);
 }
 
@@ -142,7 +143,7 @@ const onAir = (id) => eng.airing.has(id);
 const loops = (x, i, seen = new Set()) => x === i || (!seen.has(x) && (seen.add(x), insideOf(eng.get(x), true).some((y) => loops(y, i, seen))));
 async function remove(i) {
   if (!eng.inputs.has(i.id)) return;
-  if (onAir(i.id)) { const m = eng.mixes.find((x) => eng.shown(x.live).has(i.id)); return toast(`"${i.name}" is ${!m ? 'showing on a screen' : m === eng.main ? 'on air' : 'live in ' + m.name}. Take it off first, then close it.`); }
+  if (onAir(i.id)) { const m = eng.mixes.find((x) => eng.shown(x.live).has(i.id)); return toast(`"${i.name}" is ${!m ? 'showing on a screen or the camera' : m === eng.main ? 'on air' : 'live in ' + m.name}. Take it off first, then close it.`); }
   if (eng.pair && (eng.shown([eng.pair.pic]).has(i.id) || eng.pair.snd === i.id)) return toast(`"${i.name}" is being recorded. Stop recording first, then close it.`);
   const copy = structuredClone(saveInput(i)), at = [...eng.inputs.keys()].indexOf(i.id), pvw = eng.mixes.filter((m) => m.pvw === i.id), ov = eng.mixes.flatMap((m) => m.overlays).filter((o) => o.id === i.id);
   if (i.run) eng.stopReplay(i);
@@ -180,6 +181,7 @@ const screens = (eng.screens = new Screens(eng, {
   plugged: (d) => toast(`${d.name} was plugged in. Showing ${sourceName(screens.source(d.id))} on it.`, 'Turn off', () => screens.hide(d.id)),
   changed: () => { mixBar(); tiles(); if (tab === 'out') panel(); if (screens.ready) save(); },
 }));
+const vcam = (eng.vcam = new Vcam(eng, (msg) => { mixBar(); tiles(); if (tab === 'out') panel(); if (screens.ready) save(); if (msg) toast(msg); }));
 const mixName = (id) => (eng.mixes.find((m) => m.id === id) || eng.main).name;
 const sourceName = (s) => (s === 'main' ? 'the main show' : eng.mixes.find((m) => m.id === s)?.name || eng.get(s)?.name || 'the main show');
 /** The feed a destination uses: its quality, taken from its mix. */
@@ -187,7 +189,7 @@ const feedOf = (d) => (d.mix && eng.mixes.some((m) => m.id === d.mix) ? d.mix + 
 /** Where a mix goes, in words. */
 function goesTo(m) {
   const l = [...dests.filter((d) => (m === eng.main ? !feedOf(d).includes(':') : d.mix === m.id) && (d.on || active(d.id) || dueAt.has(d.id))).map((d) => d.name),
-    ...[...screens.open.keys()].filter((id) => screens.source(id) === m.id).map((id) => screens.list.find((d) => d.id === id)?.name || 'a screen'), ...(m.rec ? ['recording'] : [])];
+    ...[...screens.open.keys()].filter((id) => screens.source(id) === m.id).map((id) => screens.list.find((d) => d.id === id)?.name || 'a screen'), ...(vcam.used.includes(m.id) ? ['camera'] : []), ...(m.rec ? ['recording'] : [])];
   return l.join(', ');
 }
 function useMix(m) { eng.cur = m; $('pgm').replaceChildren(m.canvas); $('ftb').classList.toggle('on', !!m.ftbTarget); $('tbar').value = 0; flip = false; all(); }
@@ -205,6 +207,7 @@ function addMix(saved) {
 function removeMix(m) {
   if (eng.feedsOf(m).length) return toast(`${m.name} is being streamed or recorded. Stop that first.`);
   if (screens.used.includes(m.id)) return toast(`${m.name} is showing on a screen. Choose something else for that screen first.`);
+  if (vcam.used.includes(m.id)) return toast(`${m.name} is showing on the camera. Choose something else for the camera first.`);
   const back = dests.filter((d) => d.mix === m.id); back.forEach((d) => { delete d.mix; });
   eng.mixes = eng.mixes.filter((x) => x !== m);
   if (eng.cur === m) useMix(eng.main); else all();
@@ -264,7 +267,7 @@ function chooseCamera() {
   let res = '2160', fps = 30, list = [], asked = false, run = 0;
   const md = navigator.mediaDevices, sel = h('select', { id: 'cam-pick', disabled: true }, h('option', {}, 'Looking for cameras...')), note = help('');
   const go = h('button', { class: 'primary', disabled: true, onclick: () => { const c = list[sel.selectedIndex]; if (!c) return; close(); add('camera', { label: c.label, nth: c.nth, res, fps }, c.name); } }, 'Add camera');
-  const cameras = async () => (await md.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+  const cameras = async () => (await md.enumerateDevices()).filter((d) => d.kind === 'videoinput' && !d.label.startsWith(VCAM)); // its own output would show itself forever
   const look = async () => {
     const me = ++run;
     let dev = await cameras().catch(() => []);
@@ -660,7 +663,18 @@ const PANELS = {
     const shows = { ...Object.fromEntries(eng.mixes.map((m) => [m.id, m === eng.main ? 'Main show' : m.name])), ...Object.fromEntries([...eng.inputs.values()].filter((i) => i.type !== 'mic' && !isOverlayType(i)).map((i) => [i.id, 'Only: ' + i.name])) };
     const others = screens.list.filter((d) => !d.here), rec = recording();
     return [
-      h('h3', { style: 'margin-top:0' }, 'Screens (HDMI, DisplayPort)'),
+      h('h3', { style: 'margin-top:0' }, 'Camera for Google Meet, Zoom, Facebook'),
+      ...(studio.mac ? [help('Not available on a Mac yet. In Google Meet, choose Present now and share the Live Studio window instead.')] : [
+        h('div', { class: 'dest', 'data-vcam': '' },
+          h('div', { class: 'top' }, h('b', {}, VCAM), h('button', { class: vcam.on ? 'on' : 'primary', onclick: guard(async () => { if (vcam.on) await vcam.hide(); else await vcam.show(); }) }, vcam.on ? 'Turn off' : 'Turn on')),
+          h('div', { class: 's' + (vcam.on ? ' live' : '') }, vcam.on ? `On, showing ${sourceName(vcam.source)} full screen` : 'Off'),
+          field('Shows', pick(shows, vcam.source, (v) => vcam.setSource(v)))),
+        help(`Turn it on, then choose "${VCAM}" as the camera in Google Meet, Zoom or Facebook. The first time, close every window of your browser or Zoom and open it again, or the camera is not in the list. Others see only your output, with no buttons.`),
+        help('The camera is 1920 x 1080, but the call decides what it sends on. In Google Meet, open Settings, Video, and set Send resolution to 1080p. Google only offers that on some paid plans, in Chrome or Edge.'),
+        help('Google Meet flips your own view of yourself like a mirror, so titles look backwards to you. Everyone else sees them correctly.'),
+        help('This sends the picture only. In the call, choose your microphone as usual. To send the sound of the show too, install a virtual audio cable such as VB-CABLE, tick "Hear it on this PC" and choose CABLE Input, then choose CABLE Output as the microphone in the call.'),
+        h('button', { onclick: guard(async () => { await vcam.forget(); toast('The camera was removed. Turn on adds it again.'); }) }, 'Remove the camera from this PC')]),
+      h('h3', {}, 'Screens (HDMI, DisplayPort)'),
       ...others.map((d) => {
         const on = screens.open.has(d.id);
         return h('div', { class: 'dest' },
@@ -985,6 +999,7 @@ navigator.mediaDevices.addEventListener('devicechange', () => { for (const i of 
   }
   $('ttype').value = eng.set.transType; $('tdur').value = eng.set.transMs;
   await screens.start(s?.screens).catch((e) => toast(clean(e)));
+  if (!studio.mac) await vcam.start(s?.vcam).catch((e) => toast(clean(e)));
   all(); paint(); listenTo(); syncClips();
-  window.app = { eng, screens, addMix, removeMix, useMix, feedOf, begin, later, dueAt, add, connect, remove, start, goLive, record, replay, saveClip, overlay, sinks, select, director, plan, dests: () => dests, setDests: (d) => { dests = d; panel(); }, setTab: (t) => { tab = t; panel(); }, CODECS };
+  window.app = { eng, screens, vcam, addMix, removeMix, useMix, feedOf, begin, later, dueAt, add, connect, remove, start, goLive, record, replay, saveClip, overlay, sinks, select, director, plan, dests: () => dests, setDests: (d) => { dests = d; panel(); }, setTab: (t) => { tab = t; panel(); }, CODECS };
 })();

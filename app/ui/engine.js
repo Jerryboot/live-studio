@@ -38,7 +38,9 @@ export class Engine extends EventTarget {
   mixOf(feed) { return this.mixes.find((m) => feed.startsWith(m.id + ':')) || this.main; }
   /** Where a mix is being sent, so it is only drawn when something needs it. */
   feedsOf(m) { return [...this.feeds.keys()].filter((n) => n.includes(':') && this.mixOf(n) === m); }
-  needs(m) { return m === this.main || m === this.cur || this.feedsOf(m).length > 0 || !!this.screens?.used.includes(m.id); }
+  needs(m) { return m === this.main || m === this.cur || this.feedsOf(m).length > 0 || this.extra.includes(m.id); }
+  /** What the second screens and the camera are showing. */
+  get extra() { return [...(this.screens?.used || []), ...(this.vcam?.used || [])]; }
   now() { return performance.now() - this.t0; }
 
   // ---------- frame loop ----------
@@ -52,7 +54,7 @@ export class Engine extends EventTarget {
     this.at = now; this.follower.tick(now);
     for (const m of this.mixes) if (this.needs(m)) m.render(now);
     if (this.ac) this.duck.gain.value = 1 - this.ftb;
-    this.screens?.paint(now);
+    this.screens?.paint(now); this.vcam?.paint(due, fps, now);
     this.encode(due, fps);
     if (due % 2 === 0) this.preview(now);
     this.stats.frames++;
@@ -141,7 +143,7 @@ export class Engine extends EventTarget {
     ids.forEach((id) => walk(id, 0));
     return seen;
   }
-  get airing() { return this.shown([...this.mixes.flatMap((m) => m.live), ...(this.screens?.used || [])]); }
+  get airing() { return this.shown([...this.mixes.flatMap((m) => m.live), ...this.extra]); }
   mix() {
     for (const i of this.inputs.values()) {
       if (!i.node) continue;
