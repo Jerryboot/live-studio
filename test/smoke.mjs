@@ -130,6 +130,11 @@ try {
     must(r.mix[0] && r.mix[1] && r.web[0] >= 1280 && r.screens > 0, 'not right', r); return r;
   });
 
+  await check('camera window', async () => {
+    const r = await js(`const B=(t)=>[...document.querySelectorAll('button')].find(b=>b.textContent.startsWith(t));B('Add input').click();await W(200);B('Camera').click();await W(2500);const s=document.getElementById('cam-pick'),o={list:[...s.options].map(x=>x.text),off:s.disabled};document.getElementById('dlg').close();return o`);
+    must(r.list.length && !r.list[0].startsWith('Looking') && r.off === (r.list[0] === 'No camera found'), 'camera list is not right', r); return r;
+  });
+
   await check('wording', async () => {
     const r = await js(`const o={};for(const t of ['live','input','out','data','more']){app.setTab(t);await W(150);const x=document.body.innerText.match(/[^.\\n]*\\b(Windows|macOS|this PC|this Mac)\\b[^.\\n]*/g)||[];o[t]=x.length;(o.all||=new Set()),x.forEach(s=>o.all.add(s.trim()))}o.all=[...o.all];app.setTab('live');return o`);
     must(!r.all.some((s) => (MAC ? /Windows|this PC/ : /macOS|this Mac/).test(s)), 'wrong system named', r.all); return r.all;
