@@ -1,13 +1,14 @@
-Download **LiveStudio-1.1.3-test.zip** below, extract it, then open LiveStudio.exe.
+Download **LiveStudio-1.1.4-test.zip** below, extract it, then open LiveStudio.exe.
 
-**New in 1.1.3**
-- New input: **Add input > PDF or PowerPoint slides**.
-- Turn slides with the buttons on the input, the slide pictures in Settings, Page Up / Page Down, the arrow keys, a presentation clicker or the phone remote. They can also change by themselves every few seconds.
-- Pages stay sharp when you zoom in, and vertical video shows the whole slide.
-
-**PowerPoint files** need Microsoft PowerPoint or the free LibreOffice (libreoffice.org) on the same computer. Without them, save the slides as a PDF and add that. Slides are still pictures, so animations and videos inside them do not play.
+**New in 1.1.4**
+- **Live Studio Camera:** your output can be the camera in Google Meet, Zoom, Facebook and other apps. Open **Outputs**, press **Turn on**, then choose "Live Studio Camera" in the call.
+- The first time, close every window of your browser or Zoom and open it again, or the camera is not in the list.
+- It can show the main show, another mix or one input. It sends the picture only: choose your microphone in the call as usual.
+- The camera is 1920 x 1080. Google Meet only sends 1080p on some paid plans: Settings > Video > Send resolution.
+- No administrator password is needed. "Remove the camera from this PC" under Outputs takes it off again. Windows only for now.
 
 **Please test**
+- The camera was tested in Chrome and Edge, but not yet in a real call or in the Zoom app.
 - Opening files with Microsoft PowerPoint itself has not been tried yet, only with LibreOffice. A real clicker has not been tried either.
 - AMD and Intel graphics have not been tried yet. If you have one, make a short recording and a private stream first.
 
