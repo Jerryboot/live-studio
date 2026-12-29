@@ -1,6 +1,6 @@
 // Inputs: everything that can appear on screen or be heard, and how it is drawn.
 import { drawThird, upgradeTitle } from './lowerthirds.js';
-import { GRADE, isGraded, process } from './grade.js';
+import { GRADE, isGraded, process, hasLut } from './grade.js';
 
 /** Texts are written for Windows. On a Mac this swaps in the right words. */
 export const os = (t) => (window.studio.mac ? t.replace(/Windows Firewall/g, 'the macOS firewall').replace(/\bWindows\b/g, 'macOS').replace(/\b([Tt]his|[Tt]he) PC\b/g, '$1 Mac') : t);
@@ -9,6 +9,7 @@ export const TYPES = {
   camera: { label: 'Camera / capture card', live: true },
   screen: { label: 'Screen or window', live: true },
   media: { label: 'Video, audio or picture file' },
+  slides: { label: 'PDF or PowerPoint slides' },
   net: { label: 'Network stream (RTSP, SRT, RTMP, HLS)', live: true },
   ndi: { label: 'NDI source', live: true },
   web: { label: 'Web page', live: true },
@@ -34,6 +35,7 @@ export const DEFAULTS = {
   camera: { label: '', res: '2160', fps: 30 },
   mic: { label: '', clean: true },
   media: { loop: true },
+  slides: { file: '', page: 1, auto: 0 },
   net: { url: '', listen: false },
   ndi: { source: '', low: false },
   web: { url: 'https://', w: 1920, h: 1080 },
@@ -153,6 +155,13 @@ export async function openInput(i, onChange, ac) {
       if (m.type === 'video') i.el = v;
       v.onended = v.onplay = v.onpause = () => onChange(i);
     }
+  } else if (i.type === 'slides') {
+    i.status = 'Opening the slides'; onChange(i);
+    const turn = (i.slideTurn = {}), s = await studio.call('openSlides', { id: i.id, file: i.p.file });
+    if (i.closed || i.slideTurn !== turn) return;
+    Object.assign(i, { status: '', pages: s.pages, slideUrl: s.url, pics: new Map(), onSlide: () => onChange(i) });
+    await goSlide(i, i.p.page);
+    i.liveTimer = setInterval(() => { sharpen(i); if (i.p.auto && i.want === i.p.page && performance.now() - i.slideAt >= i.p.auto * 1000) goSlide(i, i.p.page % i.pages + 1).catch(() => {}); }, 100);
   } else if (i.type === 'net') {
     const url = await studio.call('openNet', { id: i.id, url: i.p.url, listen: i.p.listen });
     i.status = i.p.listen ? 'Waiting for a sender' : 'Connecting';
@@ -188,6 +197,68 @@ export async function openInput(i, onChange, ac) {
   onChange(i);
 }
 
+// i.pics holds the pages near the one on screen: number -> { base: loading, pic: fitted to 4K, sharp: drawn larger for a zoomed input, zoom }
+const drawSlide = async (i, k, zoom = 1) => { const r = await fetch(`${i.slideUrl}${k}?zoom=${zoom}`); if (!r.ok) throw new Error(`Slide ${k} could not be drawn`); return createImageBitmap(await r.blob()); };
+const dropSlide = (e) => e.base.then(() => { e.pic.close(); e.sharp?.close(); }, () => {});
+/** Shows a slide. The one on screen stays until the new one is ready, and the ones beside it are prepared so the next click is instant. */
+export async function goSlide(i, n) {
+  if (!i.pics) return;
+  n = i.want = Math.max(1, Math.min(i.pages, Math.round(n) || 1));
+  const pics = i.pics, get = (k) => {
+    if (k < 1 || k > i.pages) return null;
+    if (!pics.has(k)) {
+      const e = { pic: null, sharp: null, zoom: 1 };
+      e.base = drawSlide(i, k).then((b) => { e.pic = b; return e; });
+      pics.set(k, e); e.base.catch(() => pics.delete(k));
+    }
+    return pics.get(k).base;
+  };
+  let e, err;
+  try { e = await get(n); } catch (x) { err = x; }
+  if (i.pics !== pics || i.want !== n) return; // moved on, or closed, while it was drawn
+  if (err) { i.want = i.p.page; throw err; }
+  i.el = e.sharp || e.pic; i.p.page = n; i.slideAt = performance.now(); i.onSlide();
+  for (const [k, x] of pics) if (Math.abs(k - n) > 2) { pics.delete(k); dropSlide(x); } else if (Math.abs(k - n) > 1 && x.sharp) { x.sharp.close(); x.sharp = null; x.zoom = 1; }
+  for (const k of [n + 1, n - 1]) await get(k)?.catch(() => {});
+}
+/** How much larger than the 4K frame a page must be drawn to look sharp, within what a graphics card can hold. */
+function slideZoom(L, b) {
+  const x = 3840 / b.width, y = 2160 / b.height, want = (L.fit === 'cover' ? Math.max(x, y) / Math.min(x, y) : 1) * L.zoom / 100;
+  const z = Math.min(Math.ceil(want * 4) / 4, 8192 / Math.max(b.width, b.height), Math.sqrt(40e6 / (b.width * b.height)));
+  return z < 1.1 ? 1 : Math.floor(z * 100) / 100;
+}
+/** Redraws the page on screen, then the ones beside it, when the input is zoomed. Waits until the zoom has stopped moving. */
+async function sharpen(i) {
+  const L = i.look, now = performance.now(), key = L.fit + L.zoom, pics = i.pics;
+  if (i.lookKey !== key) { if (i.lookKey) i.lookAt = now; i.lookKey = key; }
+  if (!pics || i.sharpening || i.want !== i.p.page || now - (i.lookAt || -1e9) < 250) return;
+  const k = [0, 1, -1].map((d) => i.p.page + d).find((n) => { const e = pics.get(n); return e?.pic && slideZoom(L, e.pic) !== e.zoom; });
+  if (!k) return;
+  const e = pics.get(k), zoom = slideZoom(L, e.pic); i.sharpening = true;
+  try {
+    const b = zoom > 1 ? await drawSlide(i, k, zoom).catch(() => null) : null;
+    if (i.pics !== pics || pics.get(k) !== e) { b?.close(); return; }
+    const old = e.sharp; e.sharp = b; e.zoom = zoom;
+    if (i.p.page === k) i.el = b || e.pic;
+    old?.close();
+  } finally { i.sharpening = false; }
+}
+/** A page changes rarely, so its colour work is done once for each size it is shown at, and only for the part that can be seen. */
+function drawSlideColour(c, i, W, H, X, Y, pw, ph) {
+  const L = i.look, m = c.getTransform(), k = Math.hypot(m.a, m.b), cw = Math.max(2, Math.min(3840, Math.round(W * k))), ch = Math.max(2, Math.round(cw * H / W));
+  if (i.madeFrom !== i.el) { i.madeFrom = i.el; i.made = new Map(); }
+  const key = JSON.stringify([cw, ch, X, Y, pw, ph, L.flip, L.bright, L.contrast, L.sat, i.key, i.grade, hasLut(i.grade.lut)]);
+  let cv = i.made.get(key);
+  if (!cv) {
+    cv = new OffscreenCanvas(cw, ch); const q = cv.getContext('2d'), z = cw / W;
+    q.setTransform(L.flip ? -z : z, 0, 0, z, X * z, Y * z); q.imageSmoothingQuality = 'high'; q.drawImage(i.el, -pw / 2, -ph / 2, pw, ph);
+    const out = process(cv, cw, ch, cw, L, i.key, i.grade);
+    q.clearRect(-pw / 2, -ph / 2, pw, ph); q.beginPath(); q.rect(-pw / 2, -ph / 2, pw, ph); q.clip(); q.resetTransform(); q.drawImage(out, 0, 0, cw, ch);
+  }
+  i.made.delete(key); i.made.set(key, cv); // the ones used last are kept
+  if (i.made.size > 8) i.made.delete(i.made.keys().next().value);
+  c.drawImage(cv, 0, 0, W, H);
+}
 /** Puts a video or picture behind a clock. The old one stays until the new one can be shown, so nothing flashes on air. */
 let backNo = 0;
 export async function setBack(i, file) {
@@ -298,8 +369,9 @@ export async function closeInput(i) {
   const m = i.mediaEl;
   if (m) { m.onended = m.onerror = m.onplaying = m.onplay = m.onpause = null; m.pause(); m.removeAttribute('src'); m.load(); }
   dropBack(i.back); i.back = null; i.backTurn = 0;
+  i.pics?.forEach(dropSlide); i.pics = i.slideTurn = i.made = i.madeFrom = null;
   i.stream = i.el = i.mediaEl = null;
-  if (['media', 'net', 'web', 'ndi'].includes(i.type)) await window.studio.call('closeInput', i.id);
+  if (['media', 'net', 'web', 'ndi', 'slides'].includes(i.type)) await window.studio.call('closeInput', i.id);
 }
 
 export function webFrame(i, f) {
@@ -437,16 +509,20 @@ function drawBase(c, i, W, H, get, now, depth, prog) {
     const d = dims(i);
     if (d) {
       const [w, h] = d;
-      const s = (V || L.fit === 'cover' ? Math.max(W / w, H / h) : Math.min(W / w, H / h)) * L.zoom / 100;
+      const s = ((V && i.type !== 'slides') || L.fit === 'cover' ? Math.max(W / w, H / h) : Math.min(W / w, H / h)) * L.zoom / 100;
       const m = c.getTransform(); // how many real pixels the picture will cover
-      const src = i.key.on || isGraded(L, i.grade) ? process(i.el, w, h, Math.ceil(w * s * Math.hypot(m.a, m.b)), L, i.key, i.grade) : i.el;
+      const need = Math.ceil(w * s * Math.hypot(m.a, m.b));
+      const work = i.key.on || isGraded(L, i.grade), page = i.type === 'slides', src = work && !page ? process(i.el, w, h, need, L, i.key, i.grade) : i.el;
       const spare = Math.max(0, w * s - W), side = V ? (50 - vertical.x) / 100 * spare : 0;
       // i.cam is where the followed person is. It never shows past the edge of the picture.
       const X = V && i.cam !== undefined && spare ? Math.max(-spare / 2, Math.min(spare / 2, (0.5 - (L.flip ? 1 - i.cam : i.cam)) * w * s)) : side + L.x / 100 * (V ? H * 16 / 9 : W);
+      if (page && work) drawSlideColour(c, i, W, H, W / 2 + X, H / 2 + L.y / 100 * H, w * s, h * s);
+      else {
       c.translate(W / 2 + X, H / 2 + L.y / 100 * H);
       if (L.flip) c.scale(-1, 1);
       c.imageSmoothingQuality = 'high';
       c.drawImage(src, -w * s / 2, -h * s / 2, w * s, h * s);
+      }
     } else if (i.type !== 'replay' && depth === 0) {
       c.fillStyle = '#8b93a1'; c.textAlign = 'center'; c.font = `500 ${Math.min(W, H) * 0.05}px ${FONT}`;
       c.fillText(i.status || (i.type === 'mic' || i.mediaEl ? i.name : 'No picture'), W / 2, H / 2, W * 0.9);

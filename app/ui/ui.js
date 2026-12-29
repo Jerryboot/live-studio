@@ -1,5 +1,5 @@
 import { Engine, CODECS, TRANSITIONS } from './engine.js';
-import { TYPES, LAYOUTS, makeInput, saveInput, openInput, closeInput, setBack, drawInput, webFrame, isOverlayType, insideOf, switchLayer, layerXY, LAYER_POS, dims, os } from './inputs.js';
+import { TYPES, LAYOUTS, makeInput, saveInput, openInput, closeInput, setBack, goSlide, drawInput, webFrame, isOverlayType, insideOf, switchLayer, layerXY, LAYER_POS, dims, os } from './inputs.js';
 import { Mix, MAX_MIXES } from './mix.js';
 import { Screens } from './screens.js';
 import { prepareLuts, GRADE, LUTS, LUT_GROUPS, addCube, hasLut, lutLabel, process } from './grade.js';
@@ -120,7 +120,7 @@ function save() {
 
 // ---------- inputs ----------
 async function connect(i) {
-  try { i.reopen = () => connect(i); await openInput(i, () => tiles(), eng.ac); } catch (e) { i.status = clean(e); }
+  try { i.reopen = () => connect(i); await openInput(i, () => { tiles(); if (i.type === 'slides') { save(); markSlide(i); } }, eng.ac); } catch (e) { i.status = clean(e); }
   eng.attach(i);
   if (i.grade.lut) await loadLut(i.grade.lut).catch((e) => toast(i.name + ': ' + clean(e)));
   if (i.type === 'replay') syncReplay();
@@ -159,6 +159,14 @@ async function remove(i) {
     all(); save(); await connect(back);
   });
 }
+// ---------- slides ----------
+/** The slides that the keyboard and phone turn: the ones on air first, then the ones in Preview. */
+function slidesNow(m = eng.cur) {
+  const find = (id, seen = new Set()) => { const i = eng.get(id); if (!i || seen.has(id)) return null; seen.add(id); if (i.type === 'slides') return i; for (const x of insideOf(i)) { const s = find(x, seen); if (s) return s; } return null; };
+  return find(m.pgm) || m.overlays.filter((o) => o.on).map((o) => find(o.id)).find(Boolean) || find(m.pvw);
+}
+const turn = guard(async (i, d) => { if (i?.pics) await goSlide(i, i.want + d); });
+function markSlide(i) { for (const b of document.querySelectorAll(`[data-slides="${i.id}"] button`)) b.classList.toggle('cur', +b.dataset.n === i.p.page); const t = document.querySelector(`[data-slides="${i.id}"] .cur`); t?.scrollIntoView({ block: 'nearest' }); }
 let sub = 'main'; // section open inside an input's settings
 function select(id, to = 'main') { sel = id; tab = 'input'; sub = to; panel(); $('panel').scrollTop = 0; }
 const layersOn = (i) => i.layers.filter((l) => l.on && eng.inputs.has(l.input)).length;
@@ -410,6 +418,7 @@ const chooseTitle = () => gallery(upgradeTitle({ line1: 'Your name', line2: 'Rol
 function addDialog() {
   const go = { camera: chooseCamera, mic: chooseMic, screen: chooseScreen, title: chooseTitle, ndi: addNdi, net: chooseNet, web: chooseWeb,
     media: guard(async () => { const f = await studio.call('pickFiles'); close(); for (const file of f) await add('media', { file }, file.split(/[\\/]/).pop()); }) };
+  go.slides = guard(async () => { const f = await studio.call('pickSlides'); close(); for (const file of f) { const i = await add('slides', { file }, file.split(/[\\/]/).pop()); if (i.status) toast(i.status); } });
   dialog('Add input', h('div', { class: 'pick' }, Object.entries(TYPES).map(([t, d]) => h('button', { onclick: () => (go[t] ? go[t]() : (close(), add(t))) }, d.label))),
     h('div', { class: 'end' }, h('button', { onclick: close }, 'Cancel')));
 }
@@ -434,6 +443,7 @@ function tiles() {
       h('button', { class: 'x', title: 'Close this input', 'aria-label': 'Close ' + i.name, onclick: (e) => { e.stopPropagation(); remove(i); } }, '\u00d7'),
       h('div', { class: 'nm' }, h('b', {}, String(n + 1)), h('span', { title: i.name }, i.name), ...other.map((m) => h('em', { title: 'Live in ' + m.name }, m.name))),
       i.status ? h('div', { class: 'st' }, i.status) : null,
+      i.type === 'slides' && i.pics ? h('div', { class: 'pg' }, h('button', { title: 'Previous slide', 'aria-label': 'Previous slide', disabled: i.p.page <= 1, onclick: (e) => { e.stopPropagation(); turn(i, -1); } }, '\u2039'), h('span', { class: 'num' }, `Slide ${i.p.page} of ${i.pages}`), h('button', { title: 'Next slide', 'aria-label': 'Next slide', disabled: i.p.page >= i.pages, onclick: (e) => { e.stopPropagation(); turn(i, 1); } }, '\u203a')) : null,
       h('div', { class: 'acts' }, h('button', { onclick: (e) => { e.stopPropagation(); M.take(i.id); all(); } }, 'Take live'),
         i.node ? h('button', { class: i.audio.mute ? 'on' : waiting(i) ? '' : 'primary', title: i.audio.mute ? 'Viewers cannot hear this input' : waiting(i) ? 'This video is not playing. Click to play it with sound.' : 'Viewers hear this input, even when its picture is not live', 'aria-pressed': String(!i.audio.mute && !waiting(i)), onclick: (e) => { e.stopPropagation(); setSound(i, i.audio.mute || waiting(i)); } }, i.audio.mute ? 'Sound off' : waiting(i) ? 'Play sound' : 'Sound on') : null,
         h('button', { onclick: (e) => { e.stopPropagation(); select(i.id); } }, 'Settings')));
@@ -591,7 +601,7 @@ studio.on('net-error', (e) => { const i = eng.get(e.id); if (!i || i.p.listen) r
 studio.on('web-frame', (f) => webFrame(eng.get(f.id), f));
 studio.on('remote-cmd', (c) => {
   ({ preview: () => preview(c.id, eng.main), take: () => { eng.take(c.id); all(); }, cut: () => eng.cut(), auto: () => eng.auto(), ftb: () => toggleFtb(eng.main),
-    overlay: () => overlay(+c.n, eng.main), replay: () => replay(), clip: () => saveClip(CLIPS[c.s] ? +c.s : 30), record })[c.cmd]?.();
+    overlay: () => overlay(+c.n, eng.main), replay: () => replay(), clip: () => saveClip(CLIPS[c.s] ? +c.s : 30), record, slide: () => turn(slidesNow(eng.main), +c.d < 0 ? -1 : 1) })[c.cmd]?.();
 });
 function toggleFtb(m = eng.cur) { m.ftbTarget = m.ftbTarget ? 0 : 1; $('ftb').classList.toggle('on', !!eng.cur.ftbTarget); }
 
@@ -606,7 +616,7 @@ function panel() {
 const HOLD = { 2: '2 minutes', 5: '5 minutes', 10: '10 minutes', 30: '30 minutes', 0: 'Until I stop it' };
 const untilText = (s) => (s.state === 'reconnecting' && s.until ? `. Trying until ${new Date(s.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '');
 const stateText = { connecting: 'Connecting', live: 'Live', reconnecting: 'Reconnecting', stopping: 'Finishing', stopped: 'Off', error: 'Stopped with a problem' };
-const VIDEO = ['camera', 'screen', 'media', 'net', 'web', 'ndi'];
+const VIDEO = ['camera', 'screen', 'media', 'net', 'web', 'ndi', 'slides'];
 const PANELS = {
   live() {
     return [
@@ -734,16 +744,20 @@ const PANELS = {
       replay: () => [h('div', { class: 'row' }, [[5, 0.5], [8, 0.5], [8, 1], [15, 1], [10, 0.25]].map(([s, v]) => h('button', { onclick: () => replay(s, v) }, `Last ${s} s at ${v === 1 ? 'normal' : v * 100 + '%'} speed`))), help('Keeps the last 40 seconds in memory. After the replay the picture returns to what was live before.')],
       ndi: () => [h('p', { class: 'help' }, `${p.source || 'No source chosen'}${i.el ? `, ${i.el.displayWidth} x ${i.el.displayHeight}${i.fps ? ' at ' + +i.fps.toFixed(2) + ' fps' : ''}` : ''}`), h('div', { class: 'row' }, h('button', { onclick: () => chooseNdi((s, low) => { p.source = s; p.low = low; connect(i); panel(); save(); }) }, 'Choose another source')),
         field('Quality', pick({ full: 'Full quality', low: 'Low bandwidth preview' }, p.low ? 'low' : 'full', (v) => { p.low = v === 'low'; connect(i); save(); }))],
+      slides: () => [help(p.file.split(/[\\/]/).pop() + (i.pages && i.pics ? `, ${i.pages} ${i.pages === 1 ? 'slide' : 'slides'}` : '')),
+        i.pics ? h('div', { class: 'slides', 'data-slides': i.id }, Array.from({ length: i.pages }, (_, k) => h('button', { 'data-n': k + 1, class: k + 1 === p.page ? 'cur' : '', title: 'Show slide ' + (k + 1), onclick: guard(() => goSlide(i, k + 1)) }, h('img', { loading: 'lazy', alt: '', src: i.slideUrl + (k + 1) + '?small' }), h('span', {}, String(k + 1))))) : null,
+        help('Page Down and Page Up, the arrow keys, a presentation clicker or your phone remote also turn the slides that are live. If none are live, they turn the ones in Preview.'),
+        field('Next slide', pick({ 0: 'When I click', 5: 'Every 5 seconds', 10: 'Every 10 seconds', 15: 'Every 15 seconds', 30: 'Every 30 seconds', 60: 'Every minute' }, p.auto, (v) => { p.auto = +v; i.slideAt = performance.now(); save(); }))],
       net: () => [p.hint ? h('p', { class: 'help link' }, p.hint) : null], web: () => [field('Address', input('text', p.url, (v) => { p.url = v; connect(i); save(); }))],
       camera: () => [field('Resolution', pick({ 2160: '4K if available', 1080: '1080p', 720: '720p' }, p.res, (v) => { p.res = v; connect(i); save(); })), field('Frame rate', pick({ 30: '30 fps', 60: '60 fps' }, p.fps, (v) => { p.fps = +v; connect(i); save(); }))],
       mic: () => [check('Clean up voice (removes rumble and background noise)', p.clean, (v) => { p.clean = v; connect(i); save(); })],
     }[i.type]?.() || [];
-    const video = ['camera', 'screen', 'media', 'net', 'web', 'ndi'].includes(i.type);
+    const video = VIDEO.includes(i.type);
     const L = i.look, K = i.key, lk = (k) => (v) => { L[k] = v; save(); }, kk = (k) => (v) => { K[k] = v; save(); };
     const canDirect = !['mic', 'replay', 'title', 'ticker', 'score'].includes(i.type);
     return [
       field('Name', typed('text', i.name, (v) => { i.name = v; save(); tiles(); overlays(); names_(); })), ...own,
-      ['camera', 'screen', 'net', 'web', 'mic', 'media', 'ndi'].includes(i.type) ? h('button', { onclick: () => connect(i) }, 'Reconnect') : null,
+      ['camera', 'screen', 'net', 'web', 'mic', 'media', 'ndi', 'slides'].includes(i.type) ? h('button', { onclick: async () => { await connect(i); if (i.type === 'slides') panel(); } }, i.type === 'slides' ? 'Reload the file' : 'Reconnect') : null,
       ...(video ? [h('h3', {}, 'Green screen'), check('Remove a background colour', K.on, (v) => { K.on = v; save(); panel(); }),
         ...(K.on ? [field('Colour', typed('color', K.color, kk('color'))), field('Amount', range(K.sim, 0.01, 0.5, 0.01, '', kk('sim'))), field('Soft edge', range(K.smooth, 0, 0.3, 0.01, '', kk('smooth'))), field('Colour spill', range(K.spill, 0, 1, 0.05, '', kk('spill')))] : []),
         h('h3', {}, 'Picture'), field('Fit', pick({ contain: 'Show everything', cover: 'Fill the frame' }, L.fit, lk('fit'))),
@@ -870,7 +884,8 @@ async function header() {
   H.className = 'stat ' + (bad || slow ? 'bad' : live ? 'good' : '');
   for (const f of eng.feeds.values()) if (f.factor < 1 && t - (f.congAt || 0) > 10000) f.factor = Math.min(1, f.factor * 1.03);
   if (plan.on && live) budget();
-  if (remote) studio.remoteState({ live, rec, pgm: eng.pgm, pvw: eng.pvw, inputs: [...eng.inputs.values()].filter((i) => i.type !== 'mic').map((i) => ({ id: i.id, name: i.name })), overlays: eng.overlays.map((o) => ({ on: o.on, name: eng.get(o.id)?.name })) });
+  const sl = remote && slidesNow(eng.main);
+  if (remote) studio.remoteState({ live, rec, slides: sl?.pics ? { name: sl.name, page: sl.p.page, pages: sl.pages } : null, pgm: eng.pgm, pvw: eng.pvw, inputs: [...eng.inputs.values()].filter((i) => i.type !== 'mic').map((i) => ({ id: i.id, name: i.name })), overlays: eng.overlays.map((o) => ({ on: o.on, name: eng.get(o.id)?.name })) });
 }
 setInterval(() => header().catch(() => {}), 500);
 
@@ -942,7 +957,9 @@ navigator.mediaDevices.addEventListener('devicechange', () => listenTo());
 document.addEventListener('keydown', (e) => {
   if (e.target.matches('input:not([type=range]):not([type=checkbox]),textarea,select') || $('dlg').open || e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
   const list = [...eng.inputs.values()];
-  if (/^[1-9]$/.test(e.key)) { if (list[e.key - 1]) preview(list[e.key - 1].id); }
+  const step = { PageDown: 1, ArrowRight: 1, PageUp: -1, ArrowLeft: -1 }[e.key];
+  if (step) { const s = e.target.matches('input') || e.defaultPrevented ? null : slidesNow(); if (!s) return; turn(s, step); }
+  else if (/^[1-9]$/.test(e.key)) { if (list[e.key - 1]) preview(list[e.key - 1].id); }
   else if (/^F[1-4]$/.test(e.key)) overlay(+e.key[1] - 1);
   else if (e.key === ' ') swap(() => eng.cur.cut()); else if (e.key === 'Enter') { if (e.target.tagName === 'BUTTON') return; swap(() => eng.cur.auto()); } else if (e.key.toLowerCase() === 'f') toggleFtb(); else if (e.key.toLowerCase() === 'r') replay(); else if (e.key.toLowerCase() === 'c') saveClip(30); else return;
   e.preventDefault();

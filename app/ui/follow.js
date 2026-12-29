@@ -23,7 +23,7 @@ export class Follower {
       const i = e.get(id);
       if (!i || depth > 2) return;
       if (i.type === 'scene') i.p.slots.forEach((s) => add(s, live, depth + 1));
-      else if (i.el && i.type !== 'replay' && dims(i)) out.set(i, live || out.get(i) || false);
+      else if (i.el && i.type !== 'replay' && i.type !== 'slides' && dims(i)) out.set(i, live || out.get(i) || false);
     };
     if (e.pair?.pic) add(e.pair.pic, true);
     if (e.trans) { add(e.trans.from, true); add(e.trans.to, true); } else add(e.pgm, true);
