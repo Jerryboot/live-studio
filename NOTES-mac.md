@@ -1,20 +1,23 @@
 For Macs with an Apple chip (M1 or newer) and macOS 13 or later.
 
-**New in 1.1.3**
-- New input: PDF or PowerPoint slides. Turn them with the buttons on the input, Page Up / Page Down, the arrow keys, a clicker or the phone remote. PowerPoint files need the free LibreOffice (libreoffice.org), or save them as a PDF first.
+**New in 1.1.5**
+- **Audio mixer:** a new button under **Sound**. Choose a ready-made sound (clear voice, preacher, noisy room, singing, podcast and more), then press **Set level for me** while someone speaks.
+- It also has a noise gate, rumble cut, softer S sounds, equaliser, compressor, delay, a loudness meter for streaming, and music that drops while someone talks.
+- **Only me** lets you listen to one input alone. Viewers notice nothing. Tick "Hear it on this Mac" to use it.
+- **NDI:** every source shows a moving picture before you choose it.
+- **Microphones and audio devices** are now chosen from a dropdown, with a level bar to check it is the right one.
 
-**From 1.1.2**
-- Clock / countdown: put a video or picture behind the time, with a black overlay you can adjust so the time stands out.
-- From 1.1.1: adding a camera or capture card shows a dropdown of every connected camera.
-
+**From 1.1.3**
+- PDF or PowerPoint slides as an input. PowerPoint files need the free LibreOffice (libreoffice.org), or save them as a PDF first.
 **Install**
-1. Download **LiveStudio-1.1.3-mac-test.zip** below and double-click it.
+1. Download **LiveStudio-1.1.5-mac-test.zip** below and double-click it.
 2. Drag **Live Studio** into **Applications**, then open it.
 3. macOS blocks it the first time, because this test version is not registered with Apple. If you got the file from this page, open **System Settings > Privacy & Security**, scroll down and click **Open Anyway**.
 4. Allow the camera, microphone, local network and screen recording when asked. After allowing screen recording, reopen Live Studio.
 
 **Different from Windows**
 - The computer's own sound cannot be captured with a screen yet.
+- The Live Studio Camera (your output as a camera in Google Meet or Zoom) is Windows only for now.
 - NDI needs the free NDI Tools from ndi.video.
 - Intel Macs are not supported yet.
 - 4K has not been proven: the Mac used for the checks had no hardware video encoding, so start with 1080p H.264 and move up from there.
