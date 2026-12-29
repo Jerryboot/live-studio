@@ -1,11 +1,14 @@
 For Macs with an Apple chip (M1 or newer) and macOS 13 or later.
 
-**New in 1.1.2**
+**New in 1.1.3**
+- New input: PDF or PowerPoint slides. Turn them with the buttons on the input, Page Up / Page Down, the arrow keys, a clicker or the phone remote. PowerPoint files need the free LibreOffice (libreoffice.org), or save them as a PDF first.
+
+**From 1.1.2**
 - Clock / countdown: put a video or picture behind the time, with a black overlay you can adjust so the time stands out.
 - From 1.1.1: adding a camera or capture card shows a dropdown of every connected camera.
 
 **Install**
-1. Download **LiveStudio-1.1.2-mac-test.zip** below and double-click it.
+1. Download **LiveStudio-1.1.3-mac-test.zip** below and double-click it.
 2. Drag **Live Studio** into **Applications**, then open it.
 3. macOS blocks it the first time, because this test version is not registered with Apple. If you got the file from this page, open **System Settings > Privacy & Security**, scroll down and click **Open Anyway**.
 4. Allow the camera, microphone, local network and screen recording when asked. After allowing screen recording, reopen Live Studio.
