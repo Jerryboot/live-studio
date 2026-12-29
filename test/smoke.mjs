@@ -130,6 +130,10 @@ try {
     must(r.mix[0] && r.mix[1] && r.web[0] >= 1280 && r.screens > 0, 'not right', r); return r;
   });
 
+  await check('clock background', async () => {
+    const r = await js(`const {setBack,drawInput}=await import('./inputs.js'),i=await app.add('timer',{file:${JSON.stringify(tone)},bg:false,dark:0},'Clock'),px=()=>{const c=new OffscreenCanvas(192,108).getContext('2d');drawInput(c,i,192,108,x=>E.get(x),performance.now());return [...c.getImageData(100,100,1,1).data]};await W(1500);const v=i.back?.el,o={size:[v?.videoWidth,v?.videoHeight],playing:!!v&&!v.paused&&v.currentTime>0,status:i.status,see:px()};i.p.dark=100;o.full=px();await setBack(i,'');o.gone=!i.back;await app.remove(i);return o`);
+    must(r.size[0] === 1920 && r.playing && !r.status && r.gone && r.see[3] === 255 && r.see.join() !== r.full.join() && r.full.join() === '0,0,0,255', 'background is not showing', r); return r;
+  });
   await check('camera window', async () => {
     const r = await js(`const B=(t)=>[...document.querySelectorAll('button')].find(b=>b.textContent.startsWith(t));B('Add input').click();await W(200);B('Camera').click();await W(2500);const s=document.getElementById('cam-pick'),o={list:[...s.options].map(x=>x.text),off:s.disabled};document.getElementById('dlg').close();return o`);
     must(r.list.length && !r.list[0].startsWith('Looking') && r.off === (r.list[0] === 'No camera found'), 'camera list is not right', r); return r;
