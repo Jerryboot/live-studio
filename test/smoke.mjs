@@ -127,6 +127,10 @@ try {
     const r = await js(`const i=await app.add('media',{file:${JSON.stringify(tone)},loop:true},'Voice');i.audio.mute=false;await i.mediaEl.play();E.mix();await W(1000);const a=E.level(i.node.an);document.querySelector('#mixbtn').click();app.mixer.open(i.id);await W(200);const s=document.querySelector('.mxTop select');s.value='radio';s.onchange();await W(3000);const o={before:Math.round(a),after:Math.round(E.level(i.node.an)),squeezed:+i.node.fx.red[1].toFixed(1),loud:Math.round(E.loud),gain:i.node.fx.red.length};app.mixer.close();await app.remove(i);return o`);
     must(r.squeezed > 0.5 && r.after > -30 && r.after < -8 && r.loud > -40, 'the mixer is not right', r); return r;
   });
+  await check('close a mix', async () => {
+    const r = await js(`const n=()=>E.mixes.length,X=()=>document.querySelectorAll('.mixX');const a=n();app.addMix();await W(300);const o={before:a,added:n(),x:X().length};X()[0].click();await W(300);o.closed=n();document.querySelector('#toast button').click();await W(300);o.undone=n();X()[0].click();await W(300);o.end=n();o.main=E.cur===E.main;return o`);
+    must(r.before === 1 && r.added === 2 && r.x === 1 && r.closed === 1 && r.undone === 2 && r.end === 1 && r.main, 'mixes do not close', r); return r;
+  });
   if (process.env.SMOKE_NDI) await check('NDI pictures', async () => {
     const r = await js(`const A=s=>[...document.querySelectorAll(s)];document.querySelector('#add').click();await W(200);A('#dlg .pick button').find(b=>b.innerText.includes('NDI')).click();for(let k=0;k<50&&!(A('.ndiPic em')[0]?.textContent==='');k++)await W(300);const c=document.querySelector('.ndiPic canvas'),o={names:A('.ndiArea .pick b').map(b=>b.innerText),note:A('.ndiPic em')[0]?.textContent,px:c?[...c.getContext('2d').getImageData(240,135,1,1).data].slice(0,3):null};document.querySelector('#dlg').close();await W(1200);return o`);
     must(r.names.length && r.note === '', 'no picture of the source', r); return r;
