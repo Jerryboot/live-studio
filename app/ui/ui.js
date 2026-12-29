@@ -3,6 +3,8 @@ import { TYPES, LAYOUTS, makeInput, saveInput, openInput, closeInput, setBack, g
 import { Mix, MAX_MIXES } from './mix.js';
 import { Screens } from './screens.js';
 import { Vcam, VCAM } from './vcam.js';
+import { MixerWindow } from './mixer.js';
+import { NdiThumbs } from './ndi-thumbs.js';
 import { prepareLuts, GRADE, LUTS, LUT_GROUPS, addCube, hasLut, lutLabel, process } from './grade.js';
 
 import { THIRDS, CATEGORIES, ANIMATIONS, applyStyle, upgradeTitle, drawThird } from './lowerthirds.js';
@@ -121,6 +123,7 @@ function save() {
 
 // ---------- inputs ----------
 async function connect(i) {
+  await eng.ready;
   try { i.reopen = () => connect(i); await openInput(i, () => { tiles(); if (i.type === 'slides') { save(); markSlide(i); } }, eng.ac); } catch (e) { i.status = clean(e); }
   eng.attach(i);
   if (i.grade.lut) await loadLut(i.grade.lut).catch((e) => toast(i.name + ': ' + clean(e)));
@@ -254,46 +257,59 @@ function dialog(title, ...body) {
 const close = () => $('dlg').close();
 const buttons = (label, fn) => h('div', { class: 'end' }, h('button', { onclick: close }, 'Cancel'), h('button', { class: 'primary', onclick: fn }, label));
 
-const chooseMic = guard(async () => {
-  // Asking once makes Windows reveal device names.
-  await navigator.mediaDevices.getUserMedia({ audio: true }).then((s) => s.getTracks().forEach((t) => t.stop())).catch(() => {});
-  const list = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput' && d.deviceId !== 'default' && d.deviceId !== 'communications');
-  dialog('Choose a microphone or audio device', list.length ? null : help('No microphone or audio device was found. Plug one in and try again.'),
-    h('div', { class: 'pick' }, list.map((d) => h('button', { onclick: () => { close(); add('mic', { label: d.label }, d.label.split(' (')[0]); } }, d.label || 'Unnamed device'))),
-    h('div', { class: 'end' }, h('button', { onclick: close }, 'Cancel')));
-});
-/** A menu of every connected camera. It keeps itself up to date while it is open. */
-function chooseCamera() {
-  let res = '2160', fps = 30, list = [], asked = false, run = 0;
-  const md = navigator.mediaDevices, sel = h('select', { id: 'cam-pick', disabled: true }, h('option', {}, 'Looking for cameras...')), note = help('');
-  const go = h('button', { class: 'primary', disabled: true, onclick: () => { const c = list[sel.selectedIndex]; if (!c) return; close(); add('camera', { label: c.label, nth: c.nth, res, fps }, c.name); } }, 'Add camera');
-  const cameras = async () => (await md.enumerateDevices()).filter((d) => d.kind === 'videoinput' && !d.label.startsWith(VCAM)); // its own output would show itself forever
+/** A menu of connected cameras or sound devices. It keeps itself up to date while it is open. */
+function deviceMenu(o) {
+  let list = [], asked = false, run = 0;
+  const md = navigator.mediaDevices, sel = h('select', { id: o.id, disabled: true, onchange: () => o.picked?.(list[sel.selectedIndex]) }, h('option', {}, o.looking)), note = help('');
+  const go = h('button', { class: 'primary', disabled: true, onclick: () => { const c = list[sel.selectedIndex]; if (!c) return; close(); o.add(c); } }, o.button);
+  // Live Studio's own camera is left out: its output would show itself forever.
+  const devices = async () => (await md.enumerateDevices()).filter((d) => d.kind === o.kind && !['default', 'communications'].includes(d.deviceId) && !d.label.startsWith(VCAM));
   const look = async () => {
     const me = ++run;
-    let dev = await cameras().catch(() => []);
-    // Names stay hidden until a camera has been allowed once.
-    if (!asked && dev.some((d) => !d.label)) { asked = true; await md.getUserMedia({ video: true }).then((s) => s.getTracks().forEach((t) => t.stop())).catch(() => {}); dev = await cameras().catch(() => []); }
+    let dev = await devices().catch(() => []);
+    // Names stay hidden until a device has been allowed once.
+    if (!asked && dev.some((d) => !d.label)) { asked = true; await md.getUserMedia(o.ask).then((s) => s.getTracks().forEach((t) => t.stop())).catch(() => {}); dev = await devices().catch(() => []); }
     if (me !== run || !sel.isConnected) return;
     const was = list[sel.selectedIndex]?.id, seen = {}, total = {};
     for (const d of dev) total[d.label] = (total[d.label] || 0) + 1;
     list = dev.map((d) => {
-      const nth = (seen[d.label] = (seen[d.label] ?? -1) + 1), plain = d.label.replace(/ \([0-9a-f]{4}:[0-9a-f]{4}\)$/i, '') || 'Unnamed camera';
+      const nth = (seen[d.label] = (seen[d.label] ?? -1) + 1), plain = d.label.replace(/ \([0-9a-f]{4}:[0-9a-f]{4}\)$/i, '') || o.unnamed;
       return { id: d.deviceId, label: d.label, nth, name: total[d.label] > 1 ? `${plain} (${nth + 1})` : plain };
     });
-    sel.replaceChildren(...(list.length ? list.map((c) => h('option', {}, c.name)) : [h('option', {}, 'No camera found')]));
+    sel.replaceChildren(...(list.length ? list.map((c) => h('option', {}, c.name)) : [h('option', {}, o.none)]));
     sel.selectedIndex = Math.max(0, list.findIndex((c) => c.id === was));
     sel.disabled = go.disabled = !list.length;
-    note.textContent = list.length ? `${list.length} ${list.length === 1 ? 'camera' : 'cameras'} found. Plug in another and it appears in the list by itself.`
-      : 'Plug in a camera or capture card and it appears here by itself. You can also use a phone as a camera through "Network stream".';
+    note.textContent = o.note(list.length);
+    if (list[sel.selectedIndex]?.id !== was) o.picked?.(list[sel.selectedIndex]);
   };
-  const d = dialog('Add a camera or capture card', field('Camera', sel), note,
-    field('Resolution', pick({ 2160: '4K if available', 1080: '1080p', 720: '720p' }, res, (v) => (res = v))), field('Frame rate', pick({ 30: '30 fps', 60: '60 fps' }, fps, (v) => (fps = +v))),
-    h('div', { class: 'end' }, h('button', { onclick: close }, 'Cancel'), go));
+  const d = dialog(o.title, field(o.label, sel), note, ...o.extra, h('div', { class: 'end' }, h('button', { onclick: close }, 'Cancel'), go));
   const changed = () => { if (sel.isConnected && d.open) look(); else md.removeEventListener('devicechange', changed); };
   md.addEventListener('devicechange', changed);
   look();
 }
-const chooseScreen = guard(async () => {
+function chooseCamera() {
+  let res = '2160', fps = 30;
+  deviceMenu({ kind: 'videoinput', id: 'cam-pick', ask: { video: true }, title: 'Add a camera or capture card', label: 'Camera', looking: 'Looking for cameras...', none: 'No camera found', unnamed: 'Unnamed camera', button: 'Add camera',
+    note: (n) => (n ? `${n} ${n === 1 ? 'camera' : 'cameras'} found. Plug in another and it appears in the list by itself.` : 'Plug in a camera or capture card and it appears here by itself. You can also use a phone as a camera through "Network stream".'),
+    extra: [field('Resolution', pick({ 2160: '4K if available', 1080: '1080p', 720: '720p' }, res, (v) => (res = v))), field('Frame rate', pick({ 30: '30 fps', 60: '60 fps' }, fps, (v) => (fps = +v)))],
+    add: (c) => add('camera', { label: c.label, nth: c.nth, res, fps }, c.name) });
+}
+function chooseMic() {
+  const bar = h('i'), lv = h('div', { class: 'lv recLv' }, bar), say = help(''); let run = 0, off = () => {};
+  /** Shows the level of the chosen device, so the right one is easy to recognise before it is added. */
+  const picked = async (c) => {
+    const me = ++run; off(); off = () => {}; say.textContent = ''; if (!c) return;
+    const s = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: c.id }, echoCancellation: false, noiseSuppression: false, autoGainControl: false } }).catch(() => null);
+    if (!s) { if (me === run) say.textContent = 'This device could not be opened. Another program may be using it.'; return; }
+    const stop = () => { s.getTracks().forEach((t) => t.stop()); src.disconnect(); bar.style.transform = ''; }, src = eng.ac.createMediaStreamSource(s), an = eng.ac.createAnalyser(); src.connect(an);
+    if (me !== run || !bar.isConnected) return stop();
+    off = stop; say.textContent = 'Speak or play something. If the bar moves, this is the right one.';
+    let l = -90; const t = setInterval(() => { if (me !== run || !bar.isConnected || !$('dlg').open) { clearInterval(t); if (me === run) { run++; off(); off = () => {}; } return; } l = Math.max(eng.level(an), l - 3); bar.style.transform = `scaleX(${Math.max(0, 1 + l / 60)})`; }, 50);
+  };
+  deviceMenu({ kind: 'audioinput', id: 'mic-pick', ask: { audio: true }, title: 'Add a microphone or audio device', label: 'Audio input', looking: 'Looking for audio devices...', none: 'No audio input found', unnamed: 'Unnamed device', button: 'Add audio input', picked,
+    note: (n) => (n ? `${n} audio ${n === 1 ? 'input' : 'inputs'} found. Plug in another and it appears in the list by itself.` : 'Plug in a microphone, mixer or audio interface and it appears here by itself.'),
+    extra: [lv, say], add: (c) => add('mic', { label: c.label, nth: c.nth }, c.name.split(' (')[0] + (/ \(\d+\)$/.exec(c.name)?.[0] || '')) });
+}const chooseScreen = guard(async () => {
   const s = await studio.call('sources');
   let sys = false;
   dialog('Choose a screen or window', studio.mac ? null : check('Also capture the sound playing on this PC', false, (v) => (sys = v)),
@@ -319,7 +335,7 @@ function chooseNet() {
 const chooseNdi = guard(async (done) => {
   await studio.call('ndiSources'); // starts looking, and says so if NDI is missing
   let low = false, seen = null;
-  const list = h('div', { class: 'pick' }), note = help('Sources found on your network');
+  const list = h('div', { class: 'pick' }), note = help('Click the picture you want to add.'), thumbs = new NdiThumbs(), cards = new Map();
   const title = h('h3', {}, 'Searching for NDI sources'), tip = help('This usually takes a few seconds.');
   const radar = h('div', { class: 'radar', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'), h('b'));
   const search = h('div', { class: 'searching', role: 'status' }, radar, title, tip), began = performance.now();
@@ -330,16 +346,24 @@ const chooseNdi = guard(async (done) => {
     h('div', { class: 'end' }, h('button', { onclick: close }, 'Cancel')));
   d.classList.add('ndiDlg');
   const look = async () => {
-    if (!d.open || !list.isConnected) return;
+    if (!d.open || !list.isConnected) return thumbs.close();
     const names = await studio.call('ndiSources').catch(() => []);
+    if (!d.open || !list.isConnected) return thumbs.close();
     if (JSON.stringify(names) !== seen) {
       seen = JSON.stringify(names);
       area.classList.toggle('found', names.length > 0);
-      list.replaceChildren(...names.map((n) => h('button', { title: n, onclick: () => { close(); done(n, low); } }, n)));
+      thumbs.sync(names);
+      for (const n of names) if (!cards.has(n)) {
+        const c = thumbs.card(n), [, pc, src] = /^(.*?) \((.+)\)$/.exec(n) || [null, '', n];
+        cards.set(n, h('button', { title: n, onclick: () => { thumbs.close(); close(); done(n, low); } }, h('div', { class: 'ndiPic' }, c.cv, c.say), h('b', {}, src), h('span', {}, pc)));
+      }
+      for (const n of cards.keys()) if (!names.includes(n)) cards.delete(n);
+      list.replaceChildren(...names.map((n) => cards.get(n)));
     }
     if (!names.length && performance.now() - began > 10000) { title.textContent = 'Still searching'; tip.textContent = os('Check that the other device is sending NDI and is on the same network, and that Windows Firewall allows Live Studio.'); }
     setTimeout(look, 700);
   };
+  d.addEventListener('close', () => thumbs.close(), { once: true });
   look();
 });
 const addNdi = () => chooseNdi((source, low) => add('ndi', { source, low }, source.replace(/^.*\((.+)\)$/, '$1')));
@@ -460,6 +484,7 @@ function overlays() {
 }
 function overlay(n, m = eng.cur) { const o = m.overlays[n]; if (!o?.id) return; o.on = !o.on; if (o.on) eng.onAir(o.id); eng.mix(); all(); }
 
+const mixer = new MixerWindow(eng, { h, field, range, check, pick, help, toast: (t) => toast(os(t)), save, setSound, connect: (i) => connect(i), changed: () => strips(), hearing: () => listen.on });
 const lvEls = new Map();
 function strips() {
   lvEls.clear();
@@ -469,9 +494,10 @@ function strips() {
       h('div', { class: 'lv' }, bar), h('input', { type: 'range', min: 0, max: 150, value: vol, 'aria-label': name + ' volume', oninput() { onVol(+this.value); } }));
   };
   const src = [...eng.inputs.values()].filter((i) => i.node);
-  refill($('strips'), () => [mk('*', 'Everything (what viewers hear)', Math.sqrt(eng.bus.gain.value) * 100, false, (v) => { eng.bus.gain.value = (v / 100) ** 2; }),
+  refill($('strips'), () => [mk('*', 'Everything (what viewers hear)', eng.set.master, false, (v) => { eng.set.master = v; eng.mix(); save(); }),
     ...src.map((i) => mk(i.id, i.name, i.audio.vol, i.audio.mute, (v) => { i.audio.vol = v; eng.mix(); save(); }, () => setSound(i, i.audio.mute))),
     src.length ? '' : h('p', { class: 'help' }, 'Microphones, videos and streams with sound appear here.')]);
+  mixer.refresh();
 }
 
 // ---------- output control ----------
@@ -777,7 +803,7 @@ const PANELS = {
         h('h3', {}, 'Picture'), field('Fit', pick({ contain: 'Show everything', cover: 'Fill the frame' }, L.fit, lk('fit'))),
         field('Zoom', range(L.zoom, 20, 400, 1, '%', lk('zoom'))), field('Left / right', range(L.x, -100, 100, 1, '%', lk('x'))), field('Up / down', range(L.y, -100, 100, 1, '%', lk('y'))),
         check('Mirror', L.flip, lk('flip'))] : []),
-      ...(i.node ? [h('h3', {}, 'Sound'), field('Delay', range(i.audio.delay, 0, 1000, 5, ' ms', (v) => { i.audio.delay = v; eng.mix(); save(); }))] : []),
+      ...(i.node ? [h('h3', {}, 'Sound'), h('button', { onclick: () => mixer.open(i.id) }, 'Improve the sound in the audio mixer'), h('p', { class: 'help' }), field('Delay', range(i.audio.delay, 0, 1000, 5, ' ms', (v) => { i.audio.delay = v; eng.mix(); save(); }))] : []),
       ...(canDirect ? [h('h3', {}, 'Auto director'), check('Let the auto director switch to this input', i.auto.on, (v) => { i.auto.on = v; save(); }), field('Listens to', pick({ ...names((x) => x.node), '': 'Its own sound' }, i.auto.mic, (v) => { i.auto.mic = v; save(); }))] : []),
       h('p', { class: 'help' }), h('button', { onclick: () => remove(i) }, 'Close input'),
     ];
@@ -920,7 +946,8 @@ function paint() {
 }
 // Not tied to drawing, so levels and the auto director keep working while minimised.
 setInterval(() => {
-  for (const i of eng.inputs.values()) if (i.node) i.node.lvl = Math.max(eng.level(i.node.an), i.node.lvl - 2.5);
+  for (const i of eng.inputs.values()) if (i.node) i.node.lvl = Math.max(i.node.now = eng.level(i.node.an), i.node.lvl - 2.5);
+  eng.makeRoom();
   eng.direct(director);
 }, 50);
 
@@ -949,7 +976,7 @@ $('cut').onclick = () => swap(() => eng.cur.cut()); $('auto').onclick = () => sw
 let flip = false; // the fader works in both directions, like a real one
 $('tbar').oninput = (e) => { const v = e.target.value / 1000; eng.cur.tbar(flip ? 1 - v : v); if (!eng.cur.trans && (v === 1 || v === 0)) flip = v === 1; };
 $('clips').append(...Object.entries(CLIPS).map(([s, t]) => h('button', { title: `Save the last ${t} as a vertical video${s === '30' ? ' (C)' : ''}`, onclick: () => saveClip(+s) }, t)));
-$('live').onclick = goLive; $('rec').onclick = record; $('add').onclick = addDialog;
+$('live').onclick = goLive; $('rec').onclick = record; $('add').onclick = addDialog; $('mixbtn').onclick = () => mixer.toggle();
 // ---------- listening on this PC ----------
 const outs = async () => (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput');
 const plainName = (s) => s.replace(/^(Default|Communications) - /, '');
@@ -1001,5 +1028,5 @@ navigator.mediaDevices.addEventListener('devicechange', () => { for (const i of 
   await screens.start(s?.screens).catch((e) => toast(clean(e)));
   if (!studio.mac) await vcam.start(s?.vcam).catch((e) => toast(clean(e)));
   all(); paint(); listenTo(); syncClips();
-  window.app = { eng, screens, vcam, addMix, removeMix, useMix, feedOf, begin, later, dueAt, add, connect, remove, start, goLive, record, replay, saveClip, overlay, sinks, select, director, plan, dests: () => dests, setDests: (d) => { dests = d; panel(); }, setTab: (t) => { tab = t; panel(); }, CODECS };
+  window.app = { eng, screens, vcam, mixer, addMix, removeMix, useMix, feedOf, begin, later, dueAt, add, connect, remove, start, goLive, record, replay, saveClip, overlay, sinks, select, director, plan, dests: () => dests, setDests: (d) => { dests = d; panel(); }, setTab: (t) => { tab = t; panel(); }, CODECS };
 })();

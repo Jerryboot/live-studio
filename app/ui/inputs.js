@@ -1,5 +1,6 @@
 // Inputs: everything that can appear on screen or be heard, and how it is drawn.
 import { drawThird, upgradeTitle } from './lowerthirds.js';
+import { makeFx } from './sound.js';
 import { GRADE, isGraded, process, hasLut } from './grade.js';
 
 /** Texts are written for Windows. On a Mac this swaps in the right words. */
@@ -102,7 +103,7 @@ export function makeInput(type, saved = {}) {
     look: { bright: 100, contrast: 100, sat: 100, zoom: 100, x: 0, y: 0, fit: 'contain', flip: false, ...(saved.look || {}) },
     key: { on: false, color: '#00b140', sim: 0.12, smooth: 0.08, spill: 0.6, ...(saved.key || {}) },
     grade: { ...GRADE, ...(saved.grade || {}) },
-    audio: { vol: 100, mute: type === 'screen', delay: 0, ...(saved.audio || {}) },
+    audio: { vol: 100, mute: type === 'screen', delay: 0, ...(saved.audio || {}), fx: makeFx(saved.audio?.fx) },
     auto: { on: false, mic: '', ...(saved.auto || {}) },
     layers: Array.from({ length: LAYERS }, (_, n) => ({ on: false, input: '', pos: '', x: 0, y: 0, size: 100, opacity: 100, ...(saved.layers?.[n] || {}) })),
     el: null, stream: null,
