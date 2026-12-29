@@ -1,5 +1,5 @@
 import { Engine, CODECS, TRANSITIONS } from './engine.js';
-import { TYPES, LAYOUTS, makeInput, saveInput, openInput, closeInput, drawInput, webFrame, isOverlayType, insideOf, switchLayer, layerXY, LAYER_POS, dims, os } from './inputs.js';
+import { TYPES, LAYOUTS, makeInput, saveInput, openInput, closeInput, setBack, drawInput, webFrame, isOverlayType, insideOf, switchLayer, layerXY, LAYER_POS, dims, os } from './inputs.js';
 import { Mix, MAX_MIXES } from './mix.js';
 import { Screens } from './screens.js';
 import { prepareLuts, GRADE, LUTS, LUT_GROUPS, addCube, hasLut, lutLabel, process } from './grade.js';
@@ -716,7 +716,16 @@ const PANELS = {
         ...['a', 'b'].map((k) => field(k === 'a' ? 'Home score' : 'Away score', h('div', { class: 'row', style: 'margin:0' }, h('button', { onclick: () => { p[k] = Math.max(0, p[k] - 1); re(); panel(); } }, '−1'), h('b', { class: 'num', style: 'padding:6px 4px' }, String(p[k])), ...[1, 2, 3].map((n) => h('button', { onclick: () => { p[k] += n; re(); panel(); } }, '+' + n))))),
         field('Info', typed('text', p.info, set('info'))), field('Home colour', typed('color', p.homeColor, set('homeColor'))), field('Away colour', typed('color', p.awayColor, set('awayColor')))],
       timer: () => [field('Shows', pick({ countdown: 'Countdown', clock: 'Time of day' }, p.mode, set('mode'))), field('Minutes', typed('number', p.minutes, set('minutes'), { min: 0, step: 0.5 })), field('Label', typed('text', p.label, set('label'))),
-        h('button', { onclick: () => { p.end = Date.now() + p.minutes * 6e4; re(); } }, 'Restart countdown'), h('p', { class: 'help' }), check('Fill the background', p.bg, set('bg'))],
+        h('button', { onclick: () => { p.end = Date.now() + p.minutes * 6e4; re(); } }, 'Restart countdown'), h('h3', {}, 'Background'),
+        p.file ? help(p.file.split(/[\\/]/).pop()) : help('Add a video or picture behind the time. Videos repeat and play without sound.'),
+        h('div', { class: 'row' }, h('button', { onclick: guard(async () => {
+          const f = await studio.call('pickBack'); if (!f) return;
+          await setBack(i, f);
+          if (!p.file) { p.hadBg = p.bg; p.bg = false; p.fill = 45; } // the black overlay takes over from the blue fill
+          p.file = f; i.status = ''; re(); if (sel === i.id && tab === 'input') panel();
+        }) }, p.file ? 'Change' : 'Add video or picture'), p.file ? h('button', { onclick: guard(async () => { await setBack(i, ''); p.file = ''; p.fill = 100; p.bg = p.hadBg ?? true; i.status = ''; re(); panel(); }) }, 'Remove') : null),
+        p.file ? field('Black overlay', range(p.dark, 0, 100, 1, '%', set('dark'))) : null,
+        check(p.file ? 'Add a blue tint' : 'Fill the background', p.bg, (v) => { p.bg = v; re(); panel(); }), p.bg ? field(p.file ? 'Tint strength' : 'Fill strength', range(p.fill, 0, 100, 1, '%', set('fill'))) : null],
       scene: () => [field('Layout', pick(Object.fromEntries(Object.entries(LAYOUTS).map(([k, l]) => [k, l.label])), p.layout, (v) => { p.layout = v; re(); panel(); })),
         ...LAYOUTS[p.layout].r.map((_, n) => field('Picture ' + (n + 1), pick(names((x) => x.type !== 'mic' && x.type !== 'replay' && !loops(x.id, i.id)), p.slots[n], (v) => { p.slots[n] = v; eng.mix(); re(); }))),
         field('Gap', range(p.gap, 0, 6, 0.5, '', set('gap'))), field('Background', typed('color', p.bg, set('bg')))],

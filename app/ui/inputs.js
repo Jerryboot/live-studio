@@ -27,7 +27,7 @@ export const DEFAULTS = {
   title: { line1: 'Your name', line2: 'Role or topic', style: 'bar', pos: 'left' },
   ticker: { text: 'Welcome to the live stream   •   Edit this text in Settings', speed: 120, accent: '#e5484d' },
   score: { home: 'HOME', away: 'AWAY', a: 0, b: 0, info: '1st half', homeColor: '#2f6fed', awayColor: '#e5484d' },
-  timer: { mode: 'countdown', minutes: 5, label: 'Starting soon', bg: true, end: 0 },
+  timer: { mode: 'countdown', minutes: 5, label: 'Starting soon', bg: true, fill: 100, file: '', dark: 50, end: 0 },
   scene: { layout: 'pip-br', slots: ['', '', '', ''], gap: 1.5, bg: '#101216' },
   color: { c1: '#14304f', c2: '#0b1220' },
   test: {},
@@ -181,10 +181,44 @@ export async function openInput(i, onChange, ac) {
     i.el = document.createElement('canvas');
     i.el.width = i.p.w; i.el.height = i.p.h;
     await studio.call('openWeb', { id: i.id, url: i.p.url, w: +i.p.w, h: +i.p.h });
-  } else if (i.type === 'timer' && !i.p.end) {
-    i.p.end = Date.now() + i.p.minutes * 6e4;
+  } else if (i.type === 'timer') {
+    i.p.end ||= Date.now() + i.p.minutes * 6e4;
+    await setBack(i, i.p.file);
   }
   onChange(i);
+}
+
+/** Puts a video or picture behind a clock. The old one stays until the new one can be shown, so nothing flashes on air. */
+let backNo = 0;
+export async function setBack(i, file) {
+  const turn = (i.backTurn = ++backNo), key = `${i.id}-back${turn}`;
+  let b = null;
+  if (file) {
+    const m = await window.studio.call('openMedia', { id: key, file }), name = file.split(/[\\/]/).pop();
+    b = { key, el: el(m.type === 'image' ? 'img' : 'video', m.type === 'image' ? { src: m.url } : { src: m.url, loop: true, muted: true, preload: 'auto', playsInline: true }) };
+    try {
+      if (m.type === 'image') await b.el.decode();
+      else { await new Promise((ok, no) => { b.el.onloadeddata = ok; b.el.onerror = no; }); if (!b.el.videoWidth) throw 0; await b.el.play(); }
+    } catch { dropBack(b); throw new Error(`"${name}" could not be used as a background. Choose a picture, or an MP4 video (H.264, HEVC or AV1).`); }
+    if (i.backTurn !== turn || i.closed) return dropBack(b); // replaced or closed while it was loading
+  }
+  dropBack(i.back); i.back = b;
+}
+/** The picture to draw now. A repeating video has none for a moment as it starts again, so its last picture is held. */
+function backPicture(b) {
+  const v = b.el;
+  if (v.tagName !== 'VIDEO') return v;
+  if (v.readyState < 2) return b.last;
+  if (!b.last || v.duration - v.currentTime < 0.3) {
+    b.last ||= el('canvas', { width: v.videoWidth, height: v.videoHeight });
+    b.last.getContext('2d').drawImage(v, 0, 0, b.last.width, b.last.height);
+  }
+  return v;
+}
+function dropBack(b) {
+  if (!b) return;
+  if (b.el.tagName === 'VIDEO') { b.el.onerror = b.el.onloadeddata = null; b.el.pause(); b.el.removeAttribute('src'); b.el.load(); }
+  window.studio.call('closeInput', b.key);
 }
 
 async function openNdi(i, onChange, ac) {
@@ -263,6 +297,7 @@ export async function closeInput(i) {
   i.audioOut = null;
   const m = i.mediaEl;
   if (m) { m.onended = m.onerror = m.onplaying = m.onplay = m.onpause = null; m.pause(); m.removeAttribute('src'); m.load(); }
+  dropBack(i.back); i.back = null; i.backTurn = 0;
   i.stream = i.el = i.mediaEl = null;
   if (['media', 'net', 'web', 'ndi'].includes(i.type)) await window.studio.call('closeInput', i.id);
 }
@@ -278,8 +313,7 @@ export function webFrame(i, f) {
 }
 
 // ---------- drawing ----------
-export function dims(i) {
-  const e = i.el;
+export function dims(i, e = i.el) {
   if (!e) return null;
   if (e.tagName === 'VIDEO') return e.readyState >= 2 && e.videoWidth ? [e.videoWidth, e.videoHeight] : null;
   if (e.tagName === 'IMG') return e.naturalWidth ? [e.naturalWidth, e.naturalHeight] : null;
@@ -319,9 +353,12 @@ const GFX = {
       c.fillStyle = '#fff'; text(c, p.info, 410, y + 129);
     }
   },
-  timer(c, p, _now, _k, V) {
+  timer(c, p, _now, _k, V, i) {
     const [W, H] = V ? [900, 1600] : [1920, 1080];
-    if (p.bg) { const g = c.createLinearGradient(0, 0, W, H); g.addColorStop(0, '#14304f'); g.addColorStop(1, '#0b1220'); c.fillStyle = g; c.fillRect(0, 0, W, H); }
+    const pic = i.back && backPicture(i.back), d = pic && dims(i, pic);
+    if (d) { const s = Math.max(W / d[0], H / d[1]), w = W / s, h = H / s; c.imageSmoothingQuality = 'high'; c.drawImage(pic, (d[0] - w) / 2, (d[1] - h) / 2, w, h, 0, 0, W, H); }
+    if (d && p.dark) { c.fillStyle = `rgba(0,0,0,${p.dark / 100})`; c.fillRect(0, 0, W, H); } // keeps the eye on the time
+    if (p.bg || (p.file && !d)) { const g = c.createLinearGradient(0, 0, W, H), was = c.globalAlpha; g.addColorStop(0, '#14304f'); g.addColorStop(1, '#0b1220'); c.globalAlpha = was * (p.file && !d ? 100 : p.fill) / 100; c.fillStyle = g; c.fillRect(0, 0, W, H); c.globalAlpha = was; }
     let s;
     if (p.mode === 'clock') s = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     else {
@@ -375,7 +412,7 @@ function drawBase(c, i, W, H, get, now, depth, prog) {
   if (GFX[i.type]) {
     if (V && i.type === 'test') { c.translate((W - H * 16 / 9) / 2, 0); c.scale(H / 1080, H / 1080); }
     else c.scale(W / (V ? 900 : 1920), H / (V ? 1600 : 1080));
-    GFX[i.type](c, i.p, now, prog, V);
+    GFX[i.type](c, i.p, now, prog, V, i);
   } else if (i.type === 'scene') {
     c.fillStyle = i.p.bg; c.fillRect(0, 0, W, H);
     const g = i.p.gap / 200, pip = i.p.layout.startsWith('pip');
