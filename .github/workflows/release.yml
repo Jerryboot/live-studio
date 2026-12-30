@@ -1,5 +1,5 @@
 name: Build test version
-# Puts the app together from this code plus the official Electron and FFmpeg downloads,
+# Puts the app together from this code plus the official Electron, FFmpeg and sherpa-onnx downloads,
 # checks every file against files.sha256, and publishes the zip as a release.
 on:
   workflow_dispatch:
@@ -8,22 +8,52 @@ on:
 permissions:
   contents: write
 jobs:
+  # The Microsoft files the speech engine needs, from Microsoft's own folder of files meant to be shared with an app.
+  runtime:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $d = Get-ChildItem 'C:\Program Files*\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\msvcp140.dll' | Sort-Object { $_.VersionInfo.FileVersionRaw } | Select-Object -Last 1 | ForEach-Object DirectoryName
+          if (-not $d) { throw 'The Microsoft files were not found' }
+          New-Item -ItemType Directory crt | Out-Null
+          foreach ($f in 'msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
+            Copy-Item "$d\$f" crt
+            $s = Get-AuthenticodeSignature "crt\$f"
+            if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "$f is not signed by Microsoft" }
+            "$f $((Get-Item "crt\$f").VersionInfo.FileVersion)"
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crt
+          path: crt
+          if-no-files-found: error
   build:
+    needs: runtime
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: crt
+          path: crt
       - name: Assemble
         run: |
           set -euo pipefail
           curl -fsSL --retry 3 -o /tmp/electron.zip https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-win32-x64.zip
           curl -fsSL --retry 3 -o /tmp/ffmpeg.zip https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip
-          mkdir -p out/LiveStudio /tmp/ff
+          curl -fsSL --retry 3 -o /tmp/speech.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MD-Release.tar.bz2
+          mkdir -p out/LiveStudio /tmp/ff /tmp/sp
           unzip -q /tmp/electron.zip -d out/LiveStudio
           mv out/LiveStudio/electron.exe out/LiveStudio/LiveStudio.exe
           cp -r app out/LiveStudio/resources/app
           unzip -q -j /tmp/ffmpeg.zip '*/bin/ffmpeg.exe' '*/bin/ffprobe.exe' -d /tmp/ff
           cp /tmp/ff/ffmpeg.exe /tmp/ff/ffprobe.exe out/LiveStudio/resources/app/bin/
+          tar -xjf /tmp/speech.tar.bz2 -C /tmp/sp --strip-components=1
+          cp /tmp/sp/lib/sherpa-onnx-c-api.dll /tmp/sp/lib/onnxruntime.dll out/LiveStudio/resources/app/bin/hear/
           perl -pe 's/\n/\r\n/' README.md > out/LiveStudio/README.txt
       - name: Check every file
         run: |
@@ -31,12 +61,15 @@ jobs:
           cd out/LiveStudio
           sha256sum -c --quiet ../../files.sha256
           diff <(cut -c67- ../../files.sha256 | sort) <(find . -type f -printf '%P\n' | sort)
+          # Checked above by Microsoft's signature instead, because GitHub updates these now and then.
+          cp ../../crt/*.dll resources/app/bin/hear/
+          ls -l resources/app/bin/hear
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          V=1.1.6; TAG="v$V-test"; ZIP="LiveStudio-$V-test.zip"
+          V=1.2.0; TAG="v$V-test"; ZIP="LiveStudio-$V-test.zip"
           test "$(jq -r .version app/package.json)" = "$V"
           (cd out && zip -q -r -9 "../$ZIP" LiveStudio)
           gh release create "$TAG" "$ZIP" --prerelease --target "$GITHUB_SHA" --title "Live Studio $V test version" --notes-file NOTES.md

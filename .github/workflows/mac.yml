@@ -8,7 +8,7 @@ on:
 permissions:
   contents: write
 env:
-  V: 1.1.6
+  V: 1.2.0
   PUBLISH: 'yes'
 jobs:
   build:
@@ -20,7 +20,7 @@ jobs:
           - { os: macos-26, arch: arm64, electron: arm64, ff: arm64/1795207104_9.1, sumE: 4b70082b29acbb746d1a0d4f20290ca7f988f2c07a29a2082b2b3b88bac79b1e, sumF: 1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1, sumP: 6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd }
           - { os: macos-15, arch: arm64, electron: arm64, ff: arm64/1795207104_9.1, sumE: 4b70082b29acbb746d1a0d4f20290ca7f988f2c07a29a2082b2b3b88bac79b1e, sumF: 1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1, sumP: 6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Assemble
@@ -32,18 +32,24 @@ jobs:
           curl -fsSL --retry 3 -o dl/electron.zip https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-darwin-${{ matrix.electron }}.zip
           curl -fsSL --retry 3 -o dl/ffmpeg.zip $FF/ffmpeg.zip
           curl -fsSL --retry 3 -o dl/ffprobe.zip $FF/ffprobe.zip
+          curl -fsSL --retry 3 -o dl/speech.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-osx-arm64-shared.tar.bz2
           shasum -a 256 -c <<'END'
+          c90764fa60b1a9df34e67e2770a41d1f55e7e412c0f8a38cf43415b5ab8e028e  dl/speech.tar.bz2
           ${{ matrix.sumE }}  dl/electron.zip
           ${{ matrix.sumF }}  dl/ffmpeg.zip
           ${{ matrix.sumP }}  dl/ffprobe.zip
           END
           ditto -xk dl/electron.zip dl/electron
           APP="out/Live Studio.app"; mv dl/electron/Electron.app "$APP"
-          R="$APP/Contents/Resources"; rm -f "$R/default_app.asar"; cp -R app "$R/app"; rm -f "$R/app/bin/"*.exe "$R/app/bin/"*.dll
+          R="$APP/Contents/Resources"; rm -f "$R/default_app.asar"; cp -R app "$R/app"; rm -f "$R/app/bin/"*.exe "$R/app/bin/"*.dll; rm -rf "$R/app/bin/hear"
           unzip -q -j dl/ffmpeg.zip -d "$R/app/bin"; unzip -q -j dl/ffprobe.zip -d "$R/app/bin"
           swiftc -O -target ${{ matrix.arch }}-apple-macos13.0 app/native/helper.swift -o "$R/app/bin/helper"
           clang -O3 -Wall -Wextra -arch ${{ matrix.arch }} -mmacosx-version-min=13.0 app/native/ndi.c -o "$R/app/bin/ndi"
-          chmod +x "$R/app/bin/"{ffmpeg,ffprobe,helper,ndi}
+          mkdir -p dl/speech "$R/app/bin/hear"; tar -xjf dl/speech.tar.bz2 -C dl/speech --strip-components=1; ls -l dl/speech/lib
+          cp -R dl/speech/lib/libsherpa-onnx-c-api*.dylib dl/speech/lib/libonnxruntime*.dylib "$R/app/bin/hear/"
+          clang -O2 -Wall -Wextra -arch ${{ matrix.arch }} -mmacosx-version-min=13.0 -Idl/speech/include app/native/hear.c -Ldl/speech/lib -lsherpa-onnx-c-api -Wl,-rpath,@executable_path -o "$R/app/bin/hear/hear"
+          otool -L "$R/app/bin/hear/hear"; for f in "$R/app/bin/hear/"*.dylib; do vtool -show-build "$f" | grep minos; done
+          chmod +x "$R/app/bin/"{ffmpeg,ffprobe,helper,ndi} "$R/app/bin/hear/hear"
           mv "$APP/Contents/MacOS/Electron" "$APP/Contents/MacOS/LiveStudio"
           P="$APP/Contents/Info.plist"; set_() { plutil -replace "$1" -string "$2" "$P"; }
           set_ CFBundleExecutable LiveStudio; set_ CFBundleIdentifier io.github.jerryboot.livestudio
@@ -63,7 +69,8 @@ jobs:
           # A NASA portrait (public domain), used only to check that faces are found.
           curl -fsSL --retry 3 -o dl/face.png https://raw.githubusercontent.com/scikit-image/scikit-image/v0.24.0/skimage/data/astronaut.png
           APP="$PWD/out/Live Studio.app"
-          SMOKE_FACE="$PWD/dl/face.png" SMOKE_NDI="$PWD/dl/ndi" node test/smoke.mjs "$APP/Contents/MacOS/LiveStudio" "$APP/Contents/Resources/app/bin" "$PWD/work"
+          say -r 150 -o dl/say.aiff "Good morning church. Jesus loves you. Thank you Lord for your mercy."; afconvert -f WAVE -d LEI16@48000 dl/say.aiff dl/say.wav
+          SMOKE_SAY="$PWD/dl/say.wav" SMOKE_FACE="$PWD/dl/face.png" SMOKE_NDI="$PWD/dl/ndi" node test/smoke.mjs "$APP/Contents/MacOS/LiveStudio" "$APP/Contents/Resources/app/bin" "$PWD/work"
           codesign --verify --deep --strict "$APP"
       - name: Pack
         run: ditto -c -k --keepParent "out/Live Studio.app" "LiveStudio-$V-mac-test.zip"
