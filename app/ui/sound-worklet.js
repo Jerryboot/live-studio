@@ -95,3 +95,14 @@ class Loud extends AudioWorkletProcessor {
   }
 }
 registerProcessor('loud', Loud);
+
+/** Passes sound on at 16 kHz, a tenth of a second at a time, for speech recognition. */
+class Ear extends AudioWorkletProcessor {
+  constructor() { super(); this.run = true; this.at = 0; this.n = 0; this.buf = new Float32Array(1600); this.port.onmessage = () => { this.run = false; }; }
+  process([input]) {
+    const x = input[0];
+    for (; this.at < 128; this.at += 3) { this.buf[this.n++] = x ? x[this.at] : 0; if (this.n === 1600) { this.port.postMessage(this.buf); this.n = 0; } }
+    this.at -= 128; return this.run;
+  }
+}
+registerProcessor('ear', Ear);

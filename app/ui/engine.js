@@ -1,4 +1,5 @@
 // Engine: frame clock, transitions, audio mixer, encoders, data control, replay.
+import { prepare } from './signer.js';
 import { drawInput, insideOf, vertical, os } from './inputs.js';
 import { Mix } from './mix.js';
 import { Follower } from './follow.js';
@@ -52,7 +53,7 @@ export class Engine extends EventTarget {
     if (this.idx >= 0 && this.feedCount && due - this.idx > 1) this.stats.late += due - this.idx - 1;
     this.idx = due;
     const t = performance.now();
-    this.at = now; this.follower.tick(now);
+    this.at = now; this.follower.tick(now); prepare(this.inputs.values(), now);
     for (const m of this.mixes) if (this.needs(m)) m.render(now);
     if (this.ac) this.duck.gain.value = 1 - this.ftb;
     this.screens?.paint(now); this.vcam?.paint(due, fps, now);

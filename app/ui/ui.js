@@ -3,6 +3,10 @@ import { TYPES, LAYOUTS, makeInput, saveInput, openInput, closeInput, setBack, g
 import { Mix, MAX_MIXES } from './mix.js';
 import { Screens } from './screens.js';
 import { Vcam, VCAM } from './vcam.js';
+import { listenFor, hearing } from './hear.js';
+import { SKINS } from './signer.js';
+import { SIGNS } from './signs.js';
+import { placer } from './place.js';
 import { MixerWindow } from './mixer.js';
 import { NdiThumbs } from './ndi-thumbs.js';
 import { prepareLuts, GRADE, LUTS, LUT_GROUPS, addCube, hasLut, lutLabel, process } from './grade.js';
@@ -61,8 +65,33 @@ function timeline(box, get, locked) {
   box.replaceChildren(play, bar, time); lines.set(box, show); show();
   return box;
 }
-const layPrev = h('canvas', { class: 'layPrev', width: 640, height: 360 });
-function paintLayers() { const c = layPrev.getContext('2d'); c.fillStyle = '#000'; c.fillRect(0, 0, 640, 360); drawInput(c, eng.get(sel), 640, 360, eng.get, eng.now()); return layPrev; }
+/** The speech files a signing character needs, fetched once. */
+let speech = { state: 'have' }; const speechEl = h('div', { class: 'speechGet' });
+function speechShow(s) {
+  const was = speech.state; speech = s; const mb = (n) => Math.round(n / 1e6), pc = s.state === 'getting' ? s.done / s.total : s.part || 0;
+  speechEl.replaceChildren(...(s.state === 'have' ? [] : s.state === 'need' ? [
+    help(s.error || 'To listen, he needs speech files. It is one download of 464 MB, and needs 1.2 GB of free space while it unpacks. After that he works without the internet, and sound never leaves this computer.'),
+    h('button', { class: 'primary', onclick: guard(() => studio.call('speechGet')) }, 'Download (464 MB)')] : [
+    help(s.state === 'getting' ? `Downloading: ${mb(s.done)} of ${mb(s.total)} MB${s.wait ? '. Waiting for the internet' : ''}` : 'Checking and unpacking. This takes a minute or two.'),
+    h('progress', { max: 1, value: pc, 'aria-label': 'Speech files' }), h('button', { onclick: () => studio.call('speechStop') }, 'Stop')]));
+  if (s.state === 'have' && was !== 'have') for (const i of eng.inputs.values()) if (i.type === 'signer') connect(i);
+}
+studio.on('speech', speechShow);
+function speechBox() { studio.call('speechState').then(speechShow); return speechEl; }
+/** Layers are placed with the mouse here, and in a bigger window with the same controls. */
+const placing = { input: () => eng.get(sel), active: () => openLayer, choose: (n) => { openLayer = n; }, get: eng.get, now: () => eng.now(),
+  moving: () => layNums(), done: (moved, keys) => { if (moved) save(); if (keys) return layNums(); const f = document.activeElement; panel(); if (f === layPrev) f.focus({ preventScroll: true }); } };
+const layPrev = placer(640, placing), layBig = placer(1280, placing);
+function paintLayers() { layPrev.paint(); return layPrev; }
+/** Keeps the sliders in step while the mouse moves a layer. */
+function layNums() {
+  const l = eng.get(sel)?.layers[openLayer]; if (!l) return;
+  for (const k of ['size', 'x', 'y']) { const r = document.querySelector(`#panel [data-lay="${k}"]`); if (r) { r.querySelector('input').value = l[k]; r.querySelector('output').textContent = l[k] + '%'; } }
+}
+function placeBig() {
+  dialog('Place layers', layBig, help('Drag a layer to move it. Drag a corner to change its size. It catches on the edges and the middle; hold Alt to stop that. What viewers see changes at once.'), h('div', { class: 'end' }, h('button', { class: 'primary', onclick: close }, 'Done')));
+  $('dlg').classList.add('placeDlg'); const go = () => { if (!layBig.isConnected || !$('dlg').open) return; layBig.paint(); setTimeout(() => requestAnimationFrame(go), 30); }; go(); layBig.focus();
+}
 let tab = 'live', sel = null, dests = [], info = {}, keys = {}, remote = null;
 const director = { on: false, hold: 3, gate: -45 };
 const plan = { on: false, gb: 10, hours: 2, used: 0, started: 0 };
@@ -126,11 +155,13 @@ async function connect(i) {
   await eng.ready;
   try { i.reopen = () => connect(i); await openInput(i, () => { tiles(); if (i.type === 'slides') { save(); markSlide(i); } }, eng.ac); } catch (e) { i.status = clean(e); }
   eng.attach(i);
+  if (i.type === 'signer') listenFor(i, eng, tiles).catch((e) => { i.status = clean(e); tiles(); });
   if (i.grade.lut) await loadLut(i.grade.lut).catch((e) => toast(i.name + ': ' + clean(e)));
   if (i.type === 'replay') syncReplay();
   tiles(); strips();
 }
 async function add(type, p = {}, name) {
+  if (type === 'signer' && p.hear === undefined) p = { ...p, hear: [...eng.inputs.values()].find((x) => x.type === 'mic' && !x.audio.mute)?.id || '' }; // a microphone is clearer than speech with music
   const i = makeInput(type, { p, name });
   eng.inputs.set(i.id, i);
   await connect(i);
@@ -256,7 +287,7 @@ const replay = guard(async (secs = 8, speed = 0.5) => {
 // ---------- dialogs ----------
 function dialog(title, ...body) {
   const d = $('dlg');
-  d.classList.remove('wideDlg', 'ndiDlg');
+  d.classList.remove('wideDlg', 'ndiDlg', 'placeDlg');
   d.replaceChildren(h('h2', {}, title), ...body);
   if (!d.open) d.showModal();
   return d;
@@ -301,7 +332,7 @@ function chooseCamera() {
     extra: [field('Resolution', pick({ 2160: '4K if available', 1080: '1080p', 720: '720p' }, res, (v) => (res = v))), field('Frame rate', pick({ 30: '30 fps', 60: '60 fps' }, fps, (v) => (fps = +v)))],
     add: (c) => add('camera', { label: c.label, nth: c.nth, res, fps }, c.name) });
 }
-function chooseMic() {
+function chooseMic(after) {
   const bar = h('i'), lv = h('div', { class: 'lv recLv' }, bar), say = help(''); let run = 0, off = () => {};
   /** Shows the level of the chosen device, so the right one is easy to recognise before it is added. */
   const picked = async (c) => {
@@ -315,8 +346,9 @@ function chooseMic() {
   };
   deviceMenu({ kind: 'audioinput', id: 'mic-pick', ask: { audio: true }, title: 'Add a microphone or audio device', label: 'Audio input', looking: 'Looking for audio devices...', none: 'No audio input found', unnamed: 'Unnamed device', button: 'Add audio input', picked,
     note: (n) => (n ? `${n} audio ${n === 1 ? 'input' : 'inputs'} found. Plug in another and it appears in the list by itself.` : 'Plug in a microphone, mixer or audio interface and it appears here by itself.'),
-    extra: [lv, say], add: (c) => add('mic', { label: c.label, nth: c.nth }, c.name.split(' (')[0] + (/ \(\d+\)$/.exec(c.name)?.[0] || '')) });
-}const chooseScreen = guard(async () => {
+    extra: [lv, say], add: async (c) => { const i = await add('mic', { label: c.label, nth: c.nth }, c.name.split(' (')[0] + (/ \(\d+\)$/.exec(c.name)?.[0] || '')); after?.(i); return i; } });
+}
+const chooseScreen = guard(async () => {
   const s = await studio.call('sources');
   let sys = false;
   dialog('Choose a screen or window', studio.mac ? null : check('Also capture the sound playing on this PC', false, (v) => (sys = v)),
@@ -450,7 +482,7 @@ function gallery(p, done) {
 const chooseTitle = () => gallery(upgradeTitle({ line1: 'Your name', line2: 'Role or topic', style: '', pos: 'left' }), (id) => add('title', applyStyle({ line1: 'Your name', line2: 'Role or topic' }, id), THIRDS[id].label));
 
 function addDialog() {
-  const go = { camera: chooseCamera, mic: chooseMic, screen: chooseScreen, title: chooseTitle, ndi: addNdi, net: chooseNet, web: chooseWeb,
+  const go = { camera: chooseCamera, mic: () => chooseMic(), screen: chooseScreen, title: chooseTitle, ndi: addNdi, net: chooseNet, web: chooseWeb,
     media: guard(async () => { const f = await studio.call('pickFiles'); close(); for (const file of f) await add('media', { file }, file.split(/[\\/]/).pop()); }) };
   go.slides = guard(async () => { const f = await studio.call('pickSlides'); close(); for (const file of f) { const i = await add('slides', { file }, file.split(/[\\/]/).pop()); if (i.status) toast(i.status); } });
   dialog('Add input', h('div', { class: 'pick' }, Object.entries(TYPES).map(([t, d]) => h('button', { onclick: () => (go[t] ? go[t]() : (close(), add(t))) }, d.label))),
@@ -783,6 +815,18 @@ const PANELS = {
         }) }, p.file ? 'Change' : 'Add video or picture'), p.file ? h('button', { onclick: guard(async () => { await setBack(i, ''); p.file = ''; p.fill = 100; p.bg = p.hadBg ?? true; i.status = ''; re(); panel(); }) }, 'Remove') : null),
         p.file ? field('Black overlay', range(p.dark, 0, 100, 1, '%', set('dark'))) : null,
         check(p.file ? 'Add a blue tint' : 'Fill the background', p.bg, (v) => { p.bg = v; re(); panel(); }), p.bg ? field(p.file ? 'Tint strength' : 'Fill strength', range(p.fill, 0, 100, 1, '%', set('fill'))) : null],
+      signer: () => {
+        const box = h('input', { type: 'text', placeholder: 'Type words to sign', onkeydown(e) { if (e.key === 'Enter') go(); } }), go = () => { box.value.split(/\s+/).forEach((w) => i.signer?.hear(w)); box.value = ''; };
+        return [help('Listens to the show and signs the words it knows. It follows English word order and does not know ASL grammar, so it is not a replacement for an interpreter. Ask a Deaf signer to check it before you rely on it.'),
+          field('Listens to', pick({ '': 'Everything viewers hear', ...Object.fromEntries([...eng.inputs.values()].filter((x) => x.node).map((x) => [x.id, x.name])) }, p.hear, set('hear'))), help('Choose the speaker\'s microphone if music plays. It understands English, and signs nothing from an input whose sound is off.'),
+          [...eng.inputs.values()].some((x) => x.type === 'mic') ? null : h('div', {}, help('This show has no microphone, so the character cannot hear you speak.'), h('button', { onclick: () => chooseMic((m) => { p.hear = m.id; save(); select(i.id); }) }, 'Add a microphone')),
+          speechBox(), h('p', { class: 'help signNow', 'aria-live': 'off' }),
+          check('Spell words it has no sign for', p.spell, set('spell')), field('Signing speed', range(p.speed, 60, 160, 5, '%', set('speed'))),
+          h('h3', {}, 'Try it'), h('div', { class: 'row' }, box, h('button', { onclick: go }, 'Sign it')), field('Watch one sign', pick({ '': 'Choose a sign', ...Object.fromEntries(Object.keys(SIGNS).sort().map((g) => [g, g])) }, '', (g) => { if (g) i.signer?.show(g); })),
+          h('h3', {}, 'Look'), field('Position', pick({ left: 'Left', center: 'Centre', right: 'Right' }, p.pos, set('pos'))), field('Size', range(p.size, 25, 100, 1, '%', set('size'))),
+          field('Background', pick({ box: 'Box', none: 'See-through', full: 'Whole screen' }, p.bg, (v) => { p.bg = v; re(); panel(); })), p.bg === 'none' ? null : field('Background colour', typed('color', p.color, set('color'))),
+          field('Skin', pick(SKINS, p.skin, set('skin'))), field('Shirt', typed('color', p.shirt, set('shirt'))), check('Show "Automatic signing" on screen', p.label, set('label')), help('To place the character with the mouse, add it as a layer of another input: open that input, then Layers.')];
+      },
       scene: () => [field('Layout', pick(Object.fromEntries(Object.entries(LAYOUTS).map(([k, l]) => [k, l.label])), p.layout, (v) => { p.layout = v; re(); panel(); })),
         ...LAYOUTS[p.layout].r.map((_, n) => field('Picture ' + (n + 1), pick(names((x) => x.type !== 'mic' && x.type !== 'replay' && !loops(x.id, i.id)), p.slots[n], (v) => { p.slots[n] = v; eng.mix(); re(); }))),
         field('Gap', range(p.gap, 0, 6, 0.5, '', set('gap'))), field('Background', typed('color', p.bg, set('bg')))],
@@ -801,10 +845,10 @@ const PANELS = {
     }[i.type]?.() || [];
     const video = VIDEO.includes(i.type);
     const L = i.look, K = i.key, lk = (k) => (v) => { L[k] = v; save(); }, kk = (k) => (v) => { K[k] = v; save(); };
-    const canDirect = !['mic', 'replay', 'title', 'ticker', 'score'].includes(i.type);
+    const canDirect = !['mic', 'replay', 'title', 'ticker', 'score', 'signer'].includes(i.type);
     return [
       field('Name', typed('text', i.name, (v) => { i.name = v; save(); tiles(); overlays(); names_(); })), ...own,
-      ['camera', 'screen', 'net', 'web', 'mic', 'media', 'ndi', 'slides'].includes(i.type) ? h('button', { onclick: async () => { await connect(i); if (i.type === 'slides') panel(); } }, i.type === 'slides' ? 'Reload the file' : 'Reconnect') : null,
+      ['camera', 'screen', 'net', 'web', 'mic', 'media', 'ndi', 'slides', 'signer'].includes(i.type) ? h('button', { onclick: async () => { await connect(i); if (i.type === 'slides') panel(); } }, i.type === 'slides' ? 'Reload the file' : 'Reconnect') : null,
       ...(video ? [h('h3', {}, 'Green screen'), check('Remove a background colour', K.on, (v) => { K.on = v; save(); panel(); }),
         ...(K.on ? [field('Colour', typed('color', K.color, kk('color'))), field('Amount', range(K.sim, 0.01, 0.5, 0.01, '', kk('sim'))), field('Soft edge', range(K.smooth, 0, 0.3, 0.01, '', kk('smooth'))), field('Colour spill', range(K.spill, 0, 1, 0.05, '', kk('spill')))] : []),
         h('h3', {}, 'Picture'), field('Fit', pick({ contain: 'Show everything', cover: 'Fill the frame' }, L.fit, lk('fit'))),
@@ -816,13 +860,15 @@ const PANELS = {
     ];
   },
   _layers() {
+    const layRange = (k, l, a, b) => { const r = range(l[k], k === 'size' ? a : Math.max(a, -Math.max(100, l.size)), b, 0.5, '%', (v) => { l[k] = v; save(); }); r.dataset.lay = k; return r; };
     const all = [...eng.inputs.values()].filter((x) => x.type !== 'mic');
     const i = eng.get(sel);
     const upd = () => { eng.mix(); tiles(); save(); };
     const choices = { '': 'Choose an input', ...Object.fromEntries(all.filter((x) => !loops(x.id, i.id)).map((x) => [x.id, x.name])) };
     return [
       paintLayers(),
-      help('Pick an input for a layer, then switch it on. Higher numbers appear in front.'),
+      layersOn(i) || i.layers[openLayer]?.input ? h('div', { class: 'row' }, h('button', { onclick: placeBig }, 'Place in a bigger view')) : null,
+      help('Pick an input for a layer, then switch it on. Drag it in the picture to move it, and drag a corner to change its size. Higher numbers appear in front.'),
       ...i.layers.map((l, n) => {
         const has = l.input in choices && l.input !== '', open = openLayer === n;
         const on = h('button', { class: 'sw' + (l.on && has ? ' primary' : ''), disabled: !has, 'aria-pressed': String(l.on && has), 'aria-label': `Layer ${n + 1}`, onclick: () => {
@@ -839,8 +885,8 @@ const PANELS = {
             h('button', { disabled: !has, 'aria-expanded': String(open), 'aria-label': `Position of layer ${n + 1}`, onclick: () => { openLayer = open ? -1 : n; panel(); } }, 'Position')),
           open && has ? h('div', { class: 'layOpt' },
             field('Place', pick(LAYER_POS, l.pos, (v) => { if (v === 'custom') [l.x, l.y] = layerXY(l).map(Math.round); else if (v === 'full') l.size = 100; else if (l.size > 92) l.size = v === 'center' ? 60 : 30; l.pos = v; upd(); panel(); })),
-            l.pos === 'full' ? null : field('Size', range(l.size, 5, l.pos === 'custom' ? 200 : 92, 1, '%', (v) => { l.size = v; save(); })),
-            ...(l.pos === 'custom' ? [field('Left / right', range(l.x, -100, 100, 1, '%', (v) => { l.x = v; save(); })), field('Up / down', range(l.y, -100, 100, 1, '%', (v) => { l.y = v; save(); }))] : []),
+            l.pos === 'full' ? null : field('Size', layRange('size', l, 5, l.pos === 'custom' ? 400 : 92)),
+            ...(l.pos === 'custom' ? [field('Left / right', layRange('x', l, -400, 100)), field('Up / down', layRange('y', l, -400, 100))] : []),
             field('Opacity', range(l.opacity, 0, 100, 5, '%', (v) => { l.opacity = v; save(); }))) : null);
       }),
     ];
@@ -935,6 +981,7 @@ async function header() {
   if (remote) studio.remoteState({ live, rec, slides: sl?.pics ? { name: sl.name, page: sl.p.page, pages: sl.pages } : null, pgm: eng.pgm, pvw: eng.pvw, inputs: [...eng.inputs.values()].filter((i) => i.type !== 'mic').map((i) => ({ id: i.id, name: i.name })), overlays: eng.overlays.map((o) => ({ on: o.on, name: eng.get(o.id)?.name })) });
 }
 setInterval(() => header().catch(() => {}), 500);
+setInterval(() => { const b = document.querySelector('.signNow'), i = b && eng.get(sel), c = i?.signer?.count; if (c) b.textContent = hearing(i) + ` So far: ${c.signed} signed, ${c.spelled} spelled, ${c.missed} left out.`; }, 300);
 
 timeline($('pvw-tl'), () => eng.get(eng.cur.pvw)); timeline($('pgm-tl'), () => eng.get(eng.cur.pgm), true);
 setInterval(() => { for (const [b, show] of lines) if (b.isConnected) show(); else lines.delete(b); }, 100);

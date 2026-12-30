@@ -8,7 +8,7 @@ export class Mix {
     Object.assign(this, { eng, id, name, rec: false, pgm: null, pvw: null, trans: null, ftb: 0, ftbTarget: 0 });
     this.overlays = [null, null, null, null].map(() => ({ id: '', on: false, a: 0 }));
     this.canvas = document.createElement('canvas');
-    this.ctx = this.canvas.getContext('2d', { alpha: false, desynchronized: true });
+    this.ctx = this.canvas.getContext('2d', { alpha: false });
     this.resize();
   }
   resize() { const h = +this.eng.set.res; this.canvas.width = h * 16 / 9; this.canvas.height = h; }

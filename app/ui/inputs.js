@@ -1,6 +1,7 @@
 // Inputs: everything that can appear on screen or be heard, and how it is drawn.
 import { drawThird, upgradeTitle } from './lowerthirds.js';
 import { makeFx } from './sound.js';
+import { drawSigner, signerBox } from './signer.js';
 import { GRADE, isGraded, process, hasLut } from './grade.js';
 
 /** Texts are written for Windows. On a Mac this swaps in the right words. */
@@ -19,6 +20,7 @@ export const TYPES = {
   ticker: { label: 'News ticker' },
   score: { label: 'Scoreboard' },
   timer: { label: 'Clock / countdown' },
+  signer: { label: 'Sign language character (ASL)' },
   scene: { label: 'Scene (several inputs together)' },
   color: { label: 'Colour background' },
   test: { label: 'Test pattern' },
@@ -30,6 +32,7 @@ export const DEFAULTS = {
   ticker: { text: 'Welcome to the live stream   •   Edit this text in Settings', speed: 120, accent: '#e5484d' },
   score: { home: 'HOME', away: 'AWAY', a: 0, b: 0, info: '1st half', homeColor: '#2f6fed', awayColor: '#e5484d' },
   timer: { mode: 'countdown', minutes: 5, label: 'Starting soon', bg: true, fill: 100, file: '', dark: 50, end: 0 },
+  signer: { hear: '', spell: true, speed: 100, skin: 'brown', shirt: '#1d2b45', pos: 'right', size: 46, bg: 'none', clear: true, color: '#e6ecf4', label: true },
   scene: { layout: 'pip-br', slots: ['', '', '', ''], gap: 1.5, bg: '#101216' },
   color: { c1: '#14304f', c2: '#0b1220' },
   test: {},
@@ -65,6 +68,8 @@ export function layerXY(l) {
   const far = 96 - l.size;
   return { full: [0, 0], tl: [4, 4], tr: [far, 4], bl: [4, far], br: [far, far], center: [50 - l.size / 2, 50 - l.size / 2] }[l.pos] || [l.x, l.y];
 }
+/** The part of its frame an input fills when it is a layer: left, top, width, height, from 0 to 1. */
+export const pictureBox = (i, V) => (i.type === 'signer' ? signerBox(i.p, V) : [0, 0, 1, 1]);
 /** Inputs that show inside this one. With all=true, also layers that are switched off. */
 export const insideOf = (i, all) => [...(i?.type === 'scene' ? i.p.slots : []), ...(i?.layers || []).filter((l) => all || l.on).map((l) => l.input)].filter(Boolean);
 const changed = new WeakMap(); // layer -> moment it was switched, for a short fade
@@ -79,7 +84,10 @@ function drawLayers(c, i, W, H, get, now, depth, prog) {
     c.save();
     c.globalAlpha *= a * prog * l.opacity / 100;
     if (H > W) {
-      if (l.pos === 'full' || l.size >= 92) drawInput(c, child, W, H, get, now, depth + 1);
+      if (child.type === 'signer' && child.p.bg !== 'full' && l.pos !== 'full') { // keeps its place and stays readable
+        const a = pictureBox(child), b = pictureBox(child, true), side = Math.min(0.92 * W, a[3] * s * H), f = (v, len) => Math.min(1, Math.max(0, len >= 0.99 ? 0.5 : v / (1 - len))), k = side / (b[3] * H);
+        c.translate(f(x / 100 + a[0] * s, a[2] * s) * (W - side) - b[0] * W * k, f(y / 100 + a[1] * s, a[3] * s) * (H - side) - b[1] * H * k); c.scale(k, k); drawInput(c, child, W, H, get, now, depth + 1);
+      } else if (l.pos === 'full' || l.size >= 92) drawInput(c, child, W, H, get, now, depth + 1);
       else { const [X, Y, w, h] = tallBox(x, y, l.size, W, H); c.translate(X, Y); c.beginPath(); c.rect(0, 0, w, h); c.clip(); drawInput(c, child, w, h, get, now, depth + 1); }
       c.restore(); continue;
     }
@@ -96,6 +104,7 @@ export function makeInput(type, saved = {}) {
   const id = saved.id || 'i' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   const p = { ...structuredClone(DEFAULTS[type]), ...(saved.p || {}) };
   if (type === 'title') upgradeTitle(p);
+  if (type === 'signer' && saved.p && !saved.p.clear) { p.bg = 'none'; p.clear = true; } // shows made before the see-through background change over once
   return {
     id, type, no: nextNo++, status: '',
     name: saved.name || TYPES[type].label.split(' (')[0],
@@ -362,7 +371,7 @@ async function pump(v, url, signal) {
 }
 
 export async function closeInput(i) {
-  i.closed = true;
+  i.closed = true; i.stopHear?.();
   clearTimeout(i.rt); clearInterval(i.liveTimer); i.abort?.abort(); i.abort = null;
   i.stream?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
   if (i.worker) { i.worker.terminate(); i.worker = null; i.el?.close(); }
@@ -447,6 +456,7 @@ const GFX = {
     };
     line(p.label, 400, 72, 400); line(s, 700, 300, 700);
   },
+  signer: drawSigner,
   color(c, p, _now, _k, V) { const W = V ? 900 : 1920, H = V ? 1600 : 1080, g = c.createLinearGradient(0, 0, W, H); g.addColorStop(0, p.c1); g.addColorStop(1, p.c2); c.fillStyle = g; c.fillRect(0, 0, W, H); },
   test(c, _p, now) {
     ['#c0c0c0', '#c0c000', '#00c0c0', '#00c000', '#c000c0', '#c00000', '#0000c0'].forEach((k, n) => { c.fillStyle = k; c.fillRect(n * 1920 / 7, 0, 1920 / 7 + 1, 800); });
@@ -457,7 +467,7 @@ const GFX = {
   },
 };
 /** Graphics that are meant to sit over a picture rather than fill the frame. */
-export const isOverlayType = (i) => ['title', 'ticker', 'score'].includes(i.type);
+export const isOverlayType = (i) => ['title', 'ticker', 'score', 'signer'].includes(i.type);
 
 /** Side-to-side position of video in a vertical frame, 0 to 100. 50 is the middle. */
 export const vertical = { x: 50 };
