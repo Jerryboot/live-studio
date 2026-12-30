@@ -1,6 +1,12 @@
-Download **LiveStudio-1.1.6-test.zip** below, extract it, then open LiveStudio.exe.
+Download **LiveStudio-1.2.0-test.zip** below, extract it, then open LiveStudio.exe.
 
-**New in 1.1.6**
+**New in 1.2.0**
+- **Sign language character:** Add input > **Sign language character**. He listens to your show and signs about 2,900 words in American Sign Language, many of them for worship and preaching. Words he does not know are spelled.
+- He needs speech files the first time: open his Settings and press **Download (464 MB)**. After that he works without the internet, and sound never leaves your computer.
+- He follows English word order, similar words can share one sign, and no Deaf signer has checked the signs yet. He does not replace an interpreter. Please ask a Deaf person to check him before you use him in a real show.
+- **Move layers with the mouse:** in an input's Settings > **Layers**, drag a layer to move it, and drag a corner to change its size. **Place in a bigger view** gives you more room.
+
+**From 1.1.6**
 - **Close a mix:** every mix you add has an "x" beside its name. If you close one by mistake, press **Undo**. A mix that is streaming, recording, on a screen or on the camera has to be stopped first.
 
 **From 1.1.5**

@@ -38,6 +38,7 @@ Your inputs, settings and saved keys are in `Library/Application Support/Live St
 - **Sound on / Sound off** on each input. A blue button means viewers hear it.
 - **Save clip**, at the top. Saves the last 15, 30 or 60 seconds, or 2 minutes, as a vertical video with sound. If the PC struggles, turn it off in the Go live tab under Clips.
 - **Follow the person**, in the Go live tab under Vertical picture. Keeps a person's face in the vertical frame. Click a face to make them the main person: someone else is followed while they are away, and the frame returns when they come back. They are recognised by clothes, headwear and face pattern, so people dressed alike can be mixed up. Pictures never leave your PC.
+- **Sign language character**. Listens to the show and signs in American Sign Language. Press Download in his Settings the first time (464 MB). He follows English word order and has not been checked by a Deaf signer, so he does not replace an interpreter.
 - **Video timeline**, under Preview. Drag the playhead to choose where a video starts, then take it live. To move a video that is already live, click it to show it in Preview too, or use the timeline in its Settings. Viewers see the change straight away.
 - **Mixes**. Press + Add mix above the monitors for up to 4 live pictures, each switched on its own. Send each one to a screen, a destination or a recording. All mixes share the same sound.
 - **Screens**, in the Outputs tab. Plug in a projector, TV or LED wall and your output fills it. Each screen can show the main show, another mix or one input.
@@ -60,4 +61,6 @@ Say what you clicked, what happened, your Windows version and your graphics card
 
 - FFmpeg (GPL), run as a separate program: https://ffmpeg.org. Builds: https://www.gyan.dev/ffmpeg/builds/ for Windows, https://ffmpeg.martin-riedl.de for Mac. Its licence is in `resources/app/bin/LICENSE`.
 - Electron (MIT) and Chromium: see `LICENSE` and `LICENSES.chromium.html` in the download.
+- sherpa-onnx (Apache 2.0, https://github.com/k2-fsa/sherpa-onnx) and ONNX Runtime (MIT, https://github.com/microsoft/onnxruntime) turn speech into words, with the Microsoft Visual C++ runtime on Windows.
+- The speech model is not included. The app downloads it from the sherpa-onnx page when you ask. It is NVIDIA's Nemotron Speech Streaming English 0.6b, licensed by NVIDIA Corporation under the NVIDIA Open Model License: https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/
 - NDI is a registered trademark of Vizrt NDI AB. The NDI runtime is not included.
