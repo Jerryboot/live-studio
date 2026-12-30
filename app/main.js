@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, desktopCapturer, dialog, safeStorage, shell, session, Menu, screen, powerSaveBlocker, systemPreferences } = require('electron');
+const { app, BrowserWindow, ipcMain, desktopCapturer, dialog, safeStorage, shell, session, Menu, net, screen, powerSaveBlocker, systemPreferences } = require('electron');
 const http = require('http');
 const fs = require('fs');
 const os = require('os');
@@ -181,6 +181,26 @@ function startFaces() {
   p.on('close', gone); p.on('error', () => { why ||= 'FACES: The face finder could not start'; gone(); });
   return f;
 }
+// ---------- hearing words ----------
+// Speech is turned into words in its own process. Sound never leaves this computer.
+const hears = new Map(); // input id -> process
+const speech = require('./speech')([path.join(DATA, 'speech'), path.join(__dirname, 'bin', 'hear')], (u, o) => net.fetch(u, o), (s) => send('speech', s));
+function hearStop(id) { const p = hears.get(id); if (p) { hears.delete(id); p.kill(); } }
+function hearStart(id) {
+  hearStop(id);
+  const dir = path.join(__dirname, 'bin', 'hear'), exe = path.join(dir, MAC ? 'hear' : 'hear.exe'), words = speech.dir();
+  if (!words) throw new Error('To listen, he needs the speech files. Download them in his Settings.');
+  if (!fs.existsSync(exe)) throw new Error('Part of Live Studio is missing. Extract the whole Live Studio folder again.');
+  return new Promise((ok, no) => {
+    const p = spawn(exe, [words], { cwd: dir, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] }); let buf = '', ready = false;
+    hears.set(id, p); p.stdin.on('error', () => {}); p.stdout.setEncoding('utf8');
+    try { os.setPriority(p.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* the show still comes first without it */ }
+    p.stdout.on('data', (d) => { buf += d; const l = buf.split('\n'); buf = l.pop(); for (const s of l) { if (s === 'ready') { ready = true; ok(); } else if (s.startsWith('error ')) no(new Error(s.slice(6))); else if (hears.get(id) === p) send('heard', { id, line: s }); } });
+    p.on('error', no);
+    p.on('close', () => { const mine = hears.get(id) === p; if (mine) hears.delete(id); no(new Error('The speech engine could not start. It may need the Microsoft Visual C++ Redistributable (x64).')); if (mine && ready) send('heard', { id, line: 'gone' }); });
+  });
+}
+function hearSound(id, d) { const s = hears.get(id)?.stdin; if (s?.writable && s.writableLength < 320000) s.write(Buffer.from(d.buffer, d.byteOffset, d.byteLength)); }
 // ---------- NDI ----------
 const NDI_EXE = bin('ndi');
 const ndis = new Map(); // id -> process
@@ -436,7 +456,7 @@ const api = {
   faces, displays, closeScreen, extendDesktop,
   screenReady(id) { outReady.add(String(id)); },
   ndiSources, openNdi,
-  camStart, camStop,
+  camStart, camStop, hearStart, hearStop, speechState: () => speech.state(), speechGet: () => speech.get(), speechStop: () => speech.stop(),
   async camRemove() { camStop(); await camTool(['remove']); },
   closeInput(id) {
     const r = ndis.get(id);
@@ -542,6 +562,7 @@ function wire() {
     }
   });
   ipcMain.on('cam-frame', (e, w, h, d) => { if (own(e)) camFrame(w, h, d); });
+  ipcMain.on('hear-sound', (e, id, d) => { if (own(e)) hearSound(id, d); });
   ipcMain.on('remote-state', (e, s) => { if (own(e)) remoteState = s; });
 }
 
@@ -596,6 +617,6 @@ else {
   app.on('before-quit', (e) => {
     // Cmd+Q comes here first, so it goes through the same questions and tidy finish as closing the window.
     if (MAC && !quitting && win && !win.isDestroyed()) { e.preventDefault(); win.close(); return; }
-    quitting = true; stopRemote(); camStop(); if (ndiFinder) ndiFinder.kill(); if (facer) facer.p.kill(); for (const id of [...nets.keys(), ...webs.keys(), ...ndis.keys()]) api.closeInput(id);
+    quitting = true; stopRemote(); camStop(); speech.stop(); for (const id of [...hears.keys()]) hearStop(id); if (ndiFinder) ndiFinder.kill(); if (facer) facer.p.kill(); for (const id of [...nets.keys(), ...webs.keys(), ...ndis.keys()]) api.closeInput(id);
   });
 }
