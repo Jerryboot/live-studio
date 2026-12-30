@@ -188,7 +188,7 @@ try {
     must(!r.ready && !r.left && /GOOD/.test(r.words) && r.words.split(' ').length > 3, 'did not sign what was said', r); return { secs, states: [...seen], ...r };
   });
   if (process.env.SMOKE_SAY) await check('the listener alone: speed and words', async () => {
-    const pcm = (await tool('ffmpeg', ['-v', 'error', '-i', process.env.SMOKE_SAY, '-af', 'apad=pad_dur=3', '-ac', '1', '-ar', '16000', '-f', 'f32le', '-'])).out, secs = pcm.length / 64000;
+    const pcm = (await tool('ffmpeg', ['-v', 'error', '-i', process.env.SMOKE_SAY, '-af', 'adelay=500:all=1,apad=pad_dur=3', '-ac', '1', '-ar', '16000', '-f', 'f32le', '-'])).out, secs = pcm.length / 64000;
     const p = spawn(path.join(bin, 'hear', 'hear' + X), [path.join(work, 'data', 'speech')], { windowsHide: true }); let out = '', t0 = 0; p.stdin.on('error', () => {});
     const took = await new Promise((ok, no) => { const stop = setTimeout(() => { p.kill(); no(new Error('no answer: ' + out.slice(-300))); }, 120000); p.stdout.on('data', (d) => { out += d; if (!t0 && /^ready$/m.test(out)) { t0 = Date.now(); p.stdin.end(pcm); } }); p.on('error', no); p.on('close', () => { clearTimeout(stop); ok((Date.now() - t0) / 1000); }); });
     const r = { secs: +secs.toFixed(1), took: +took.toFixed(1), partOfRealTime: +(took / secs).toFixed(2), text: out.split('\n').filter((l) => l.startsWith('f ')).map((l) => l.slice(2)).join(' ') };
