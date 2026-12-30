@@ -1,5 +1,6 @@
 // Opens the finished app like a new user would, uses it, and checks what comes out.
 // node smoke.mjs <app executable> <folder with ffmpeg and ffprobe> <empty work folder>
+// SMOKE_SAY: a recording of someone saying "Good morning church, Jesus loves you" or similar. Downloads the speech files (464 MB) with the app's own button.
 // SMOKE_FACE: a picture or video with one or more faces. SMOKE_NDI: folder with a test NDI library.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -171,6 +172,21 @@ try {
     must(r.list.length && !r.list[0].startsWith('Looking') && r.off === (r.list[0] === 'No camera found'), 'camera list is not right', r); return r;
   });
 
+  await check('sign language character', async () => {
+    const r = await js(`const i=await app.add('signer',{hear:''},'Signer');const s=()=>i.signer;for(let k=0;k<60&&(!s()||i.status);k++)await new Promise(r=>setTimeout(r,250));
+      const M=await import('./inputs.js'),c=new OffscreenCanvas(1280,720).getContext('2d',{willReadFrequently:true}),seen=new Set(),words=[];const draw=(t)=>{M.drawInput(c,i,1280,720,app.eng.get,t);const d=c.getImageData(640,180,600,520).data;let h=0;for(let k=0;k<d.length;k+=404)h=(h*31+d[k])|0;seen.add(h);const w=s().word;if(w&&words[words.length-1]!==w)words.push(w)};
+      s().clear();'please thank you jesus zoe holy kingdom'.split(' ').forEach(w=>s().hear(w));for(let k=0;k<160;k++){draw(app.eng.now());await new Promise(r=>setTimeout(r,60))}
+      const out={status:i.status||'',pictures:seen.size,words:words.join(' ')};await app.remove(i);return out`, 60000);
+    must(r.status === '' || /speech files/.test(r.status), 'not listening', r); must(r.pictures > 30, 'the character does not move', r); must(/PLEASE THANK-YOU YOU JESUS Z-O-E HOLY KING AREA/.test(r.words), 'wrong signs', r); return r;
+  });
+  if (process.env.SMOKE_SAY) await check('downloads the speech files, then signs what it hears', async () => {
+    await js(`window.sg=await app.add('signer',{hear:''},'Interpreter');app.select(sg.id);await W(600)`); await shot('speech');
+    await js(`[...document.querySelectorAll('.speechGet button')].find(b=>/^Download/.test(b.innerText)).click()`);
+    const seen = new Set(), t = Date.now(); let st; while (Date.now() - t < 9e5) { await wait(1000); st = await js(`return studio.call('speechState')`); seen.add(st.state); if (st.state === 'have' || st.error) break; }
+    must(st.state === 'have', 'no speech files', st); const secs = Math.round((Date.now() - t) / 1000);
+    const r = await js(`for(let k=0;k<120&&sg.status;k++)await W(500);const ready=sg.status,left=document.querySelector('.speechGet').innerText;window.say=await app.add('media',{file:${JSON.stringify(process.env.SMOKE_SAY)},loop:false},'Speech');E.take(say.id);say.audio.mute=false;E.mix();sg.p.hear=say.id;await W(600);say.mediaEl.currentTime=0;await say.mediaEl.play();const w=[];for(let k=0;k<300;k++){await W(50);const x=sg.signer.word;if(x&&w[w.length-1]!==x)w.push(x)}const o={ready,left,heard:sg.heard?.text,words:w.join(' '),status:sg.status};await app.remove(sg);await app.remove(say);return o`, 100000);
+    must(!r.ready && !r.left && /GOOD/.test(r.words) && r.words.split(' ').length > 3, 'did not sign what was said', r); return { secs, states: [...seen], ...r };
+  });
   await check('wording', async () => {
     const r = await js(`const o={};for(const t of ['live','input','out','data','more']){app.setTab(t);await W(150);const x=document.body.innerText.match(/[^.\\n]*\\b(Windows|macOS|this PC|this Mac)\\b[^.\\n]*/g)||[];o[t]=x.length;(o.all||=new Set()),x.forEach(s=>o.all.add(s.trim()))}o.all=[...o.all];app.setTab('live');return o`);
     must(!r.all.some((s) => (MAC ? /Windows|this PC/ : /macOS|this Mac/).test(s)), 'wrong system named', r.all); return r.all;
